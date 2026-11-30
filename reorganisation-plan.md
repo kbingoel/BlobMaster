@@ -1,6 +1,6 @@
 # Reorganisation: one repo, two machines
 
-Status, 2026-11-30: migration done on the laptop; the GUI is on `master`, ported to gen 2. What's left is the human playtest (§5) and a few clean-ups that need a decision (§6).
+Status, 2026-11-30: migration done on the laptop; the GUI is on `master`, ported to gen 2. The clean-ups are done too (§6). What's left is the human playtest (§5) and one archive decision (`C:\Github\BlobMaster-gen1-old\`).
 
 ## 1. Summary
 
@@ -64,12 +64,22 @@ Same numbers on the same deals: ONNX Runtime on Windows plays the model exactly 
    - *Strong enough:* package the GUI (Phase 8: Windows installer with the play model bundled as a Tauri resource, so `models/` isn't needed beside the exe), then Phase 7 (other table sizes) as an am5 job.
    - *Not strong enough* (or to use the idle GPU meanwhile): launch the ready ~70-h chain on am5 (`checkpoints/chain-2026-10-09.sh`, gen-2.md §6 Phase 5, day 4). It needs nothing from the laptop and gives exploitability numbers and maybe a stronger league model. Check `nvidia-smi` first (2.8 GB was resident on 2026-11-30, the desktop session) and free disk (32 GB; `target/` takes 16 GB of it).
 
-## 6. Open clean-ups (need your decision)
+## 6. Clean-ups
+
+### Done 2026-11-30 (second pass, on the laptop)
+
+- **Old history pruned.** `.git` went **3.7 GB → 69 MB** with `git branch -D JAX gui && git reflog expire --expire=now --all && git gc --prune=now`; `fsck --connectivity-only` is clean and all five test binaries still pass (335 engine + 50 bin + 8 gui). Before deleting, both tips were checked against the mirror in `C:\Github\BlobMaster-gen1-old\.git` (local `gui` = `430fb87`, `JAX` = `7202875` — both present there) and `JAX` against `JAX-branch.bundle` (`7202875`). The three tags are ancestors of `master`, so `gc` kept them.
+  - It settles at **69 MB, not the 31 MB** of the 2026-10-05 rewrite: 81 MB of ELF binaries are committed in the gen-2 history (below).
+- **`gui` deleted on GitHub** (`git push origin --delete gui`), kept as tag `gui-gen1-final` = `38ca32e`. `origin/gui` pruned on both machines.
+- **Gen-1 `venv/` deleted on the laptop:** 5.33 GB, 51 031 files, `torch 2.5.1+cu121` + torchvision/torchaudio + numpy 2.3.3. The directory refused to rename while VS Code ran (a handle on the directory itself), so `rm -rf` took its contents and the tree with them. Disk went 7.5 GB → 13 GB free; gen 2 on the laptop needs no Python.
+- **am5 tidied:** `git tag gpu-server-experiment feature/gpu-server-experiment` (`804f9f8`), then deleted that branch and the merged local `gui`, and pruned `origin/gui`.
+
+### Still open
 
 - **`C:\Github\BlobMaster-gen1-old\`** (≈ 6 GB with the mirrored `.git`): keep it until you're sure nothing in gen-1's `checkpoints/` is wanted, then zip it to external storage or delete it. Gen 2 treats gen-1 models as evidence only (gen-2.md Appendix A reproduces them from am5's archive).
-- **The laptop's `.git` still holds the old history** (≈ 3.7 GB) through the old local branches `JAX` and `gui` and the reflog. With the archive in place they can go: `git branch -D JAX gui && git reflog expire --expire=now --all && git gc --prune=now` shrinks it to the ~31 MB of the gen-2 history.
-- **The `gui` branch on GitHub** is merged; it is kept as tag `gui-gen1-final`. Delete it with `git push origin --delete gui`.
-- **am5's local `feature/gpu-server-experiment`** (unmerged; its findings are in gen-2.md §3.2): tag it (`git tag gpu-server-experiment feature/gpu-server-experiment`) and delete the branch, or leave it.
-- **`venv/`** in the laptop clone is a gen-1 Python venv (git-ignored, locked by VS Code during the move). Delete it when VS Code is closed; the laptop needs no Python for gen 2.
+- **81 MB of committed ELF binaries.** `checkpoints/rl-2026-10-06/bench/day2/blobmaster-{r,q,frozen}` are three 26–27 MB `blobmaster` build artefacts, added 2026-10-08 in `570e9e1` (`file`: ELF 64-bit). They are 81 of the 92 MB that `checkpoints/` tracks, and the reason the pack is 69 MB rather than 31 MB. `git rm` would stop future duplication but not shrink history — that needs a second `git filter-repo --invert-paths` rewrite, i.e. a re-clone on both machines. Worth doing only next to another rewrite; `.gitignore` now refuses `checkpoints/**/blobmaster*` so no more get added.
+- **The laptop is at 98% disk** (13 GB free of 476 GB), and `target/` is **27 GB** of it (65 012 files, debug + release + flycheck for five crates). `cargo clean` recovers it; the Tauri release/debug graph is the slow part to rebuild, so prefer `cargo clean -p blob-nn -p blob-train` first.
 - **rust-analyzer on the laptop** checks the whole workspace, which runs `torch-sys`'s build script (a CPU libtorch download, once). Harmless, but if it gets in the way, open only the crate you work on, or set `"rust-analyzer.check.workspace": false` in the VS Code settings.
 - **Search in the GUI:** search adds nothing at this model's strength (−0.0 ± 0.6 vs P), so it's off by default but kept: it costs nothing, and a stronger or different model may change that.
+- **`blob-engine` declares an unused `tracing` dependency** (`blob-engine/Cargo.toml:12`; `cargo build -p blob-engine` warns on every build). Nothing in `blob-engine/src` imports it — dropping it takes a crate out of the graph. Left in place because the engine may want logging when runs are diagnosed.
+- **`checkpoints/` is tracked in git** (1 620 files, 92 MB): `*.toml`, `*.sh`, bench `*.csv`/`*.txt`, and `models/step-NNNNNN/model` for a few runs. That was deliberate (the bench tables are the evidence behind gen-2.md §6) but it makes every clone 69 MB. Moving the CSV/TXT tables under `docs/` and git-ignoring the rest of `checkpoints/` would be tidier.

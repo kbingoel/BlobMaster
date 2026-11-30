@@ -78,9 +78,13 @@ Sessions persist as JSON to `~/.blobmaster/sessions/<unix_secs>.json` on every r
 
 ```
 src-tauri/src/
+  lib.rs         — app state, plugin setup, command registration
+  main.rs        — the binary
+  ai.rs          — gen-2 model loading and per-move suggestions (Tauri-free; unit-tested)
   commands.rs    — every #[tauri::command] entry point
-  session.rs     — GameSession (held in tauri::State)
+  session.rs     — GameSession (held in tauri::State), event log, undo, persistence
   types.rs       — wire types crossing the IPC bridge
+  bin/export_bindings.rs — writes src/lib/api.ts
 
 src/
   routes/
@@ -108,4 +112,4 @@ src/
       trumpEditing.ts       global flag claimed by the trump editor
 ```
 
-See [../gui-development-plan.md](../gui-development-plan.md) for the full session-by-session record.
+See [gui-development-plan.md](gui-development-plan.md) for the full session-by-session record.

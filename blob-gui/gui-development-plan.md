@@ -441,10 +441,10 @@ README
 Deferred / out of scope
 - MSI bundle + portable EXE (no installer push wanted).
 - Modal recovery flow for mid-game ONNX failure (no .onnx on hand to validate).
-- Per-cell AI-thinking spinner & model-load progress strip (heuristic path completes synchronously; meaningful only with an ONNX model loaded, deferred until one is available for testing).
+- Per-cell AI-thinking spinner & model-load progress strip — deferred when the heuristic path completed synchronously; a real model is now committed (`models/gen2-2026-10-09`), so this is testable whenever it matters (P alone answers in ~1 ms, search ×100 takes seconds).
 - Tracing-to-file + `/debug/logs` viewer route (kept the existing dev `tauri-plugin-log` to console only).
 - `tauri-plugin-store` migration — settings still live in `~/.blobmaster/settings.json` via the existing custom JSON path.
-- Ctrl+Z undo across phases (engine event-log replay is still stubbed in `undo_last_event`).
+- Ctrl+Z undo across phases — **done (2026-11-30)**: `GameSession::undo` drops the last event and replays the log from the round start (`session.rs:272`, `undo_last_event` in `commands.rs:293`, `undo_replays_to_the_previous_state`).
 
 ---
 

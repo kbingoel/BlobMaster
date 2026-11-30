@@ -65,3 +65,8 @@ flamegraph.svg
 **/replay/chunk-*.tmp
 **/replay-v/chunk-*.bin
 **/replay-v/chunk-*.tmp
+
+# Build artefacts copied into bench dirs: 81 MB of three `blobmaster` ELF binaries
+# sit in history (reorganisation-plan.md §6); don't add more.
+checkpoints/**/blobmaster
+checkpoints/**/blobmaster-*
