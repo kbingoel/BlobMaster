@@ -1147,7 +1147,7 @@ Optional covariates: standing (behind/ahead), stage of the game, missed the last
   - **Local-only branch:** `feature/gpu-server-experiment` was rewritten too; its history held no matching files.
   - **Remote:** `master`, `gui` and both tags were force-pushed.
   - Every commit hash before the deletions changed; the tags keep pointing at the right commits. A clone from before 2026-10-05 must re-clone.
-- **Later, 2026-11-30:** the laptop's clone still carried the pre-rewrite history through the local branches `JAX` and `gui` and the reflog (`.git` 3.7 GB). With both tips mirrored in `C:\Github\BlobMaster-gen1-old\.git` and `JAX` also in `JAX-branch.bundle`, `git branch -D JAX gui && git reflog expire --expire=now --all && git gc --prune=now` left **69 MB**. The extra 38 MB over 31 MB is 81 MB of `blobmaster` ELF binaries committed *after* the rewrite (`checkpoints/rl-2026-10-06/bench/day2/blobmaster-{r,q,frozen}`, 2026-10-08, `570e9e1`) — see [reorganisation-plan.md](reorganisation-plan.md) §6.
+- **Later, 2026-11-30:** the laptop's clone still carried the pre-rewrite history through the local branches `JAX` and `gui` and the reflog (`.git` 3.7 GB). With both tips mirrored in `C:\Github\BlobMaster-gen1-old\.git` and `JAX` also in `JAX-branch.bundle`, `git branch -D JAX gui && git reflog expire --expire=now --all && git gc --prune=now` left **69 MB**. The extra 38 MB over 31 MB is three 27 MB `blobmaster` ELF binaries committed *after* the rewrite (`checkpoints/rl-2026-10-06/bench/day2/blobmaster-{r,q,frozen}`, 2026-10-08, `570e9e1`; ~27 MB packed) plus the 9.5 MB play model, `models/gen2-2026-10-09` — see [reorganisation-plan.md](reorganisation-plan.md) §6.
 
 ---
 
