@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use blob_engine::round::{cards_dealt_for_round, total_rounds, trump_for_round};
-use blob_engine::state::GamePhase as EnginePhase;
+use blob_engine::state::{GamePhase as EnginePhase, MAX_PLAYERS};
 use rand::SeedableRng;
 use rand_xoshiro::Xoshiro256PlusPlus;
 use tauri::State;
@@ -184,10 +184,16 @@ pub fn add_recent_model(path: PathBuf) -> GuiResult<Vec<ModelInfo>> {
 /// Load a model directory (or the directory of a picked `.onnx` file).
 /// It becomes the app's model, installed on the live session too, and
 /// heads the recents list.
+///
+/// Async and off the window thread: an ONNX load reads ~10 MB and builds two
+/// sessions, which is seconds of IO. Sync commands run on the main thread.
 #[tauri::command]
 #[specta::specta]
-pub fn load_model(state: State<'_, AppState>, path: PathBuf) -> GuiResult<ModelInfo> {
-    let model = Arc::new(ai::load_model(&path)?);
+pub async fn load_model(state: State<'_, AppState>, path: PathBuf) -> GuiResult<ModelInfo> {
+    let model = tauri::async_runtime::spawn_blocking(move || ai::load_model(&path))
+        .await
+        .map_err(|e| GuiError::Internal(format!("model load task failed: {e}")))??;
+    let model = Arc::new(model);
     let info = model.info.clone();
     *state.model.lock().expect("model mutex poisoned") = Some(model.clone());
     if let Some(session) = state.session.lock().expect("session mutex poisoned").as_mut() {
@@ -439,9 +445,10 @@ pub fn set_trump_overrides(
 /// Persist the current session to `~/.blobmaster/sessions/<timestamp>.json`.
 /// Returns the resolved path so the frontend can show a "saved to …" toast.
 ///
-/// Uses Unix-epoch seconds for the filename. Sessions are append-only —
+/// Uses the Unix-epoch time for the filename. Sessions are append-only —
 /// there's no in-place overwrite across launches; resuming from one and
-/// saving again writes a new file.
+/// saving again writes a new file. Milliseconds, so two saves in the same
+/// second (autosave plus a manual Save) don't collide.
 #[tauri::command]
 #[specta::specta]
 pub fn save_session(state: State<'_, AppState>) -> GuiResult<PathBuf> {
@@ -450,9 +457,9 @@ pub fn save_session(state: State<'_, AppState>) -> GuiResult<PathBuf> {
         std::fs::create_dir_all(&dir)?;
         let stamp = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let path = dir.join(format!("{stamp}.json"));
+            .map(|d| (d.as_secs(), d.subsec_millis()))
+            .unwrap_or((0, 0));
+        let path = dir.join(format!("{}-{:03}.json", stamp.0, stamp.1));
         let persisted = session.to_persisted();
         let buf = serde_json::to_string_pretty(&persisted)
             .map_err(|e| GuiError::Io(format!("serialize session: {e}")))?;
@@ -495,6 +502,11 @@ pub fn list_sessions() -> GuiResult<Vec<SavedSessionInfo>> {
         }
         let Ok(buf) = std::fs::read_to_string(&path) else { continue };
         let Ok(p) = serde_json::from_str::<PersistedSession>(&buf) else { continue };
+        // A hand-edited file must not index past the fixed-size arrays. Only
+        // the counts are checked here; `load_session` validates the rest.
+        if !(2..=MAX_PLAYERS as u8).contains(&p.state.num_players) {
+            continue;
+        }
         let saved_unix_secs = std::fs::metadata(&path)
             .ok()
             .and_then(|m| modified_unix_secs(&m));

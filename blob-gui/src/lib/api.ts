@@ -37,6 +37,9 @@ async listRecentModels() : Promise<Result<ModelInfo[], GuiError>> {
  * Load a model directory (or the directory of a picked `.onnx` file).
  * It becomes the app's model, installed on the live session too, and
  * heads the recents list.
+ * 
+ * Async and off the window thread: an ONNX load reads ~10 MB and builds two
+ * sessions, which is seconds of IO. Sync commands run on the main thread.
  */
 async loadModel(path: string) : Promise<Result<ModelInfo, GuiError>> {
     try {
@@ -215,9 +218,10 @@ async setTrumpOverrides(overrides: TrumpOverrideEntry[]) : Promise<Result<Sessio
  * Persist the current session to `~/.blobmaster/sessions/<timestamp>.json`.
  * Returns the resolved path so the frontend can show a "saved to …" toast.
  * 
- * Uses Unix-epoch seconds for the filename. Sessions are append-only —
+ * Uses the Unix-epoch time for the filename. Sessions are append-only —
  * there's no in-place overwrite across launches; resuming from one and
- * saving again writes a new file.
+ * saving again writes a new file. Milliseconds, so two saves in the same
+ * second (autosave plus a manual Save) don't collide.
  */
 async saveSession() : Promise<Result<string, GuiError>> {
     try {
@@ -561,9 +565,12 @@ leader_name: string | null; leader_score: number; player_names: string[] }
  * frontend treats it as immutable for rendering.
  * 
  * Bid/play masks (`legal_bids`, `legal_plays`) are pre-flattened to
- * card/bid index lists. They are populated only when the **human** is the
- * active player; for opponent turns the frontend shouldn't be making play
- * suggestions anyway, and the engine validates legality on submission.
+ * card/bid index lists. `legal_bids` is populated only when the human is
+ * bidding. `legal_plays` is populated whenever a card is owed, including
+ * opponents' turns: the engine's strict mask covers the human's own hand,
+ * while an opponent's is the permissive one — not yet played and not in
+ * the human's hand — because their hand is unknown and the user, who can
+ * see the table, is the source of truth for what they played.
  */
 export type SessionSnapshot = { phase: GamePhase; num_players: number; cards_dealt: number; start_cards: number; round_idx: number; 
 /**

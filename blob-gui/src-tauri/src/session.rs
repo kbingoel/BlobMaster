@@ -128,7 +128,55 @@ impl GameSession {
                 p.version, PERSISTED_SESSION_VERSION
             )));
         }
-        let total = total_rounds(p.state.start_cards, p.state.num_players) as usize;
+        // A saved file is user-writable and `list_sessions` reads every file
+        // in the directory at launch, so re-validate everything `snapshot()`
+        // and the Resume list later index by: a hand-edited or version-skewed
+        // file must be a clean error, not a panic or a modulo by zero.
+        validate_config(&p.config)?;
+        let s = &p.state;
+        if s.num_players != p.config.num_players || s.start_cards != p.config.start_cards {
+            return Err(GuiError::InvalidConfig(format!(
+                "state is {} players x {} cards, config is {} x {}",
+                s.num_players, s.start_cards, p.config.num_players, p.config.start_cards
+            )));
+        }
+        let np = s.num_players as usize;
+        for (what, seat) in [
+            ("human_seat", p.human_seat),
+            ("dealer", s.dealer),
+            ("current_player", s.current_player),
+            ("trick_leader", s.trick_leader),
+        ] {
+            if seat as usize >= np {
+                return Err(GuiError::InvalidConfig(format!(
+                    "{what} {seat} out of range for {np} players"
+                )));
+            }
+        }
+        if s.trick_cards_played as usize > np || s.tricks_completed > s.start_cards {
+            return Err(GuiError::InvalidConfig(format!(
+                "inconsistent trick counters: {} cards in play, {} tricks done",
+                s.trick_cards_played, s.tricks_completed
+            )));
+        }
+        if s.trick_history.iter().any(|r| r.num_played as usize > np) {
+            return Err(GuiError::InvalidConfig(
+                "a recorded trick holds more cards than there are players".into(),
+            ));
+        }
+        let total = total_rounds(s.start_cards, s.num_players) as usize;
+        if s.round_idx as usize >= total {
+            return Err(GuiError::InvalidConfig(format!(
+                "round_idx {} out of range for {total} rounds",
+                s.round_idx
+            )));
+        }
+        if p.player_names.len() != np {
+            return Err(GuiError::InvalidConfig(format!(
+                "player_names length {} != num_players {np}",
+                p.player_names.len()
+            )));
+        }
         let mut trump_overrides = p.trump_overrides;
         // Older save files have no overrides field; serde defaults it to an
         // empty Vec. Pad to the right length so index access is always safe.
@@ -270,13 +318,17 @@ impl GameSession {
     /// the log without it. Trump overrides, names, settings and the model
     /// are kept as they are now.
     pub fn undo(&mut self) -> GuiResult<()> {
-        let mut events = std::mem::take(&mut self.event_log);
-        if events.pop().is_none() {
+        if self.event_log.is_empty() {
             return Err(GuiError::IllegalAction("nothing to undo".into()));
         }
+        // Build the rebuilt session first and commit only once it is whole:
+        // taking the log or the overrides out up front would leave the
+        // session unusable if the replay failed half-way.
+        let mut events = self.event_log.clone();
+        events.pop();
         let mut fresh = GameSession::from_config(self.config.clone())?;
         fresh.player_names = self.player_names.clone();
-        fresh.trump_overrides = std::mem::take(&mut self.trump_overrides);
+        fresh.trump_overrides = self.trump_overrides.clone();
         fresh.apply_trump_override(fresh.state.round_idx);
         for e in events {
             fresh.apply_event(e).map_err(|e| GuiError::Internal(format!("replaying the event log: {e}")))?;
@@ -561,6 +613,69 @@ mod tests {
             s.apply_event(e).unwrap();
         }
         assert_eq!((s.state, s.human_hand, s.bid_placed), after_advance);
+    }
+
+    #[test]
+    fn a_saved_session_round_trips() {
+        let mut s = GameSession::from_config(config()).unwrap();
+        s.trump_overrides[1] = Some(3);
+        let mut truth = dealt(&s, 17);
+        play_round(&mut s, &mut truth);
+        s.apply_event(GameEvent::AdvanceRound).unwrap();
+        assert_eq!(s.state.trump_suit, 3, "override applied on advance");
+
+        let json = serde_json::to_string(&s.to_persisted()).unwrap();
+        let back = GameSession::from_persisted(serde_json::from_str(&json).unwrap()).unwrap();
+        assert_eq!(serde_json::to_string(&back.to_persisted()).unwrap(), json);
+        assert_eq!(back.state, s.state);
+        assert_eq!(back.human_hand, s.human_hand);
+        assert_eq!(back.bid_placed, s.bid_placed);
+        assert_eq!(back.trump_overrides, s.trump_overrides);
+        assert_eq!(back.event_log.len(), s.event_log.len());
+        assert!(back.model.is_none(), "the model is not persisted");
+        assert_eq!(
+            serde_json::to_value(back.snapshot()).unwrap(),
+            serde_json::to_value(s.snapshot()).unwrap(),
+            "the frontend sees the same table"
+        );
+
+        // And the restored session keeps playing from where it stopped.
+        let mut truth = dealt(&back, 23);
+        let mut resumed = back;
+        play_round(&mut resumed, &mut truth);
+        assert_eq!(resumed.state.phase(), EnginePhase::Scoring);
+    }
+
+    #[test]
+    fn a_tampered_session_file_is_rejected() {
+        let mut s = GameSession::from_config(config()).unwrap();
+        let mut truth = dealt(&s, 5);
+        play_round(&mut s, &mut truth);
+        let good = s.to_persisted();
+
+        let mut too_many_players = good.clone();
+        too_many_players.state.num_players = 9; // past the fixed-size arrays
+        too_many_players.state.dealer = 9;
+        too_many_players.state.current_player = 9;
+        assert!(GameSession::from_persisted(too_many_players).is_err());
+
+        let mut past_the_end = good.clone();
+        past_the_end.state.round_idx = 200;
+        assert!(GameSession::from_persisted(past_the_end).is_err());
+
+        let mut seat_off_the_table = good.clone();
+        seat_off_the_table.human_seat = 7; // five players
+        assert!(GameSession::from_persisted(seat_off_the_table).is_err());
+
+        let mut state_disagrees_with_config = good.clone();
+        state_disagrees_with_config.state.start_cards = 13;
+        assert!(GameSession::from_persisted(state_disagrees_with_config).is_err());
+
+        let mut impossible_trick = good.clone();
+        impossible_trick.state.trick_history[0].num_played = 9;
+        assert!(GameSession::from_persisted(impossible_trick).is_err());
+
+        assert!(GameSession::from_persisted(good).is_ok(), "the file we wrote is fine");
     }
 
     #[test]

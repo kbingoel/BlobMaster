@@ -162,9 +162,12 @@ pub struct ModelInfo {
 /// frontend treats it as immutable for rendering.
 ///
 /// Bid/play masks (`legal_bids`, `legal_plays`) are pre-flattened to
-/// card/bid index lists. They are populated only when the **human** is the
-/// active player; for opponent turns the frontend shouldn't be making play
-/// suggestions anyway, and the engine validates legality on submission.
+/// card/bid index lists. `legal_bids` is populated only when the human is
+/// bidding. `legal_plays` is populated whenever a card is owed, including
+/// opponents' turns: the engine's strict mask covers the human's own hand,
+/// while an opponent's is the permissive one — not yet played and not in
+/// the human's hand — because their hand is unknown and the user, who can
+/// see the table, is the source of truth for what they played.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct SessionSnapshot {
     // --- meta ---

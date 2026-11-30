@@ -477,3 +477,36 @@ Deferred / out of scope
 ---
 
 **Total estimated GUI sessions: 9 sessions (~27 hours).** Successor work (replay viewer, online play, mobile) deferred until end-user feedback from real table play.
+
+---
+
+## Hardening pass, 2026-11-30
+
+Found in a post-port review of `src-tauri/src/`. All six requirements were
+verified as met; these are the edges of the persistence and threading
+boundaries.
+
+- **Saved files are validated on load** (`session.rs`, `from_persisted`).
+  The file is user-writable and `list_sessions` reads every file in the
+directory at launch, so the old code could panic on a hand-edited or
+version-skewed file (`tricks_won[..np]` past the fixed arrays, `bids[seat]`
+in `round_summary`, `cumulative_scores[s]` in the Resume list). It now
+re-checks the config, that `state` agrees with it on player and card
+counts, seats, trick counters and `round_idx`, and returns
+`GuiError::InvalidConfig`. `list_sessions` skips files whose player count
+would index past `MAX_PLAYERS`.
+- **`undo` is atomic** (`session.rs`): it clones the event log instead of
+`std::mem::take`-ing it, builds the rebuilt session, and commits with
+`*self = fresh` only once the replay succeeded.
+- **`load_model` is async** (`commands.rs`) and runs on
+`tauri::async_runtime::spawn_blocking`; sync commands run on the window
+thread, and an ONNX load is seconds of IO.
+- **Save file names carry milliseconds** (`commands.rs`): two saves in the
+same second used to overwrite each other.
+- **`legal_plays` doc corrected** (`types.rs`): it *is* populated on
+opponent turns, with the permissive public-knowledge mask, because the user
+enters the opponents' cards.
+- New tests: `session::tests::a_saved_session_round_trips` (the save/load
+round-trip requirement had only been verified by reading) and
+`session::tests::a_tampered_session_file_is_rejected`.
+
