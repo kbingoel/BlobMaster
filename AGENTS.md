@@ -18,10 +18,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **Day 4 (2026-10-09, gen-2.md §6 Phase 5):** the night's rollout runs both reached +1.7 against their start P and stopped after ~3 h; b, at a third of the LR, ended level with a, so the plateau is a fixed point, not noise. The gain holds against every earlier self-play P (+0.9 to +1.8, a panel of earlier models) but not against the rule bots (rule bot 2 −0.3 to −1.0): P learns the best reply to P. **Best model: `checkpoints/pi-2026-10-08b/models/step-002931/model`** (P alone +24.8 ± 1.7 vs the rule bot, +11.6 ± 0.7 vs rule bot 2). Built: league tables (`[rollout] frozen_share`, `rule_bot_share`, `opponents`: frozen checkpoints and both rule bots at the rollout rounds' seats) and the panel benches (`[eval] panel`). Rollout actors saturate at the 16 physical cores; last night's benches ran 99% of the time beside them and cost ~22% of their throughput. The ~70-h chain `checkpoints/chain-2026-10-09.sh` (ready, not launched): an exploiter of b's final (4 h), ten 6-h league legs (each leg's final joins the frozen pool), an exploiter of the league's final (4 h).
 - **The warm-start model is `checkpoints/pretrain-2026-10-06/model`** (layout 4: its V, with the P of `checkpoints/pretrain-2026-10-05`, layout 3's run; this machine only, weights are git-ignored). Each run directory also holds the config, `metrics.jsonl`, `held_out.json` and the bench reports (`bench/`).
 - **Never commit per-iteration weights.** `*.onnx` is git-ignored; add a deliberate reference model with `git add -f`. The exception is `models/` (`.gitignore` un-ignores `models/**/*.onnx`): models for play, the GUI and playtests, committed on purpose. **The play model is `models/gen2-2026-10-09`** (a copy of `checkpoints/pi-2026-10-08b/models/step-002931/model`; play it as P alone, `--bot network`; models/README.md). History was rewritten on 2026-10-05 to drop the gen-1 model blobs (`.git` 4.9 GB → 31 MB, gen-2.md §9); a clone from before then must re-clone.
+- **The GUI is on `master` (2026-11-30):** `blob-gui/` (Tauri 2 + SvelteKit), ported to the gen-2 engine (Phase 8's first item). It loads a model directory, shows P alone by default (search optional), values from V on sampled deals, and falls back to rule bot 2 without a model. The `gui` branch is merged and kept as tag `gui-gen1-final`. The project now spans two machines (below, and [reorganisation-plan.md](reorganisation-plan.md)).
 
 ## Documents
 
 - **[gen-2.md](gen-2.md)** — authoritative findings, design and roadmap. Read it before any architectural decision.
+- **[reorganisation-plan.md](reorganisation-plan.md)** — the two-machine layout (Windows laptop / Ubuntu training box), what was migrated on 2026-11-30, and the next steps.
+- **[blob-gui/README.md](blob-gui/README.md)** — the GUI: dev loop, model loading, what the overlay shows.
 - **[README.md](README.md)** — overview, game rules, repo layout.
 - **[legacy/](legacy/)** — archived gen-0 Python source. Read-only; never modify.
 
@@ -66,6 +69,9 @@ search: u_s = ŝ_s − λ·mean_{j≠s} ŝ_j at every leaf, exact at the round's
 - `blob-engine` is pure Rust plus `ort` and must **never** depend on `tch`.
 - `tch` lives only in `blob-nn`.
 - `blob-bin` is inference-only (no `blob-nn` or `tch`), so it builds on the Windows deployment target.
+- `blob-gui/src-tauri` (crate `blob-gui`) depends on `blob-engine` only, like `blob-bin`: inference, never `tch`. It links Tauri (WebView2 on Windows, webkit2gtk on Linux), so it is built on the laptop.
+- The workspace's `default-members` are `blob-engine` and `blob-bin`, the crates that build on both machines: a bare `cargo build` / `cargo test` never pulls libtorch or Tauri. Everything else takes `-p`.
+- The Tauri crates in `Cargo.lock` are held at `tauri` 2.11.x with `tauri-macros` / `tauri-codegen` / `tauri-build` 2.6.3: their 2.8 releases belong to a newer `tauri` and break the build (`cargo update -p tauri-macros --precise 2.6.3` after any broad `cargo update`). The GTK crates in the lock (Linux GUI deps) pin `toml` to 0.8.2 for the whole workspace.
 - `blob-train` is the training CLI (`pretrain`, `train`, `export`). It links `tch`, so run it through `scripts/blobmaster-train.sh`, which sets the library path (Runtime environment).
 - **ONNX Runtime and libtorch never run in one process.** A search bench inside the `train` process crashed in ONNX Runtime (`BiasGelu … GetElementType is not implemented`) while the learner ran; the same bench in `blobmaster` didn't. So `train`'s actors are a separate `blobmaster selfplay` process and its benches are `blobmaster bench` subprocesses, all started without `LD_PRELOAD` / `LD_LIBRARY_PATH`.
 - The encoder, MCTS, belief tracking, ONNX evaluator, replay buffer and rule bots all live in `blob-engine`.
@@ -137,6 +143,7 @@ search: u_s = ŝ_s − λ·mean_{j≠s} ŝ_j at every leaf, exact at the round's
 
 - `cargo test -p blob-engine` — run in the **debug** profile. Several tests expect debug-assertion panics and fail under `--release`.
 - `cargo test -p blob-bin` — `play` and CLI tests, including whole games through the terminal UI.
+- `cargo test -p blob-gui` (laptop) — the GUI's session (rounds, replay-based undo) and suggestion tests; with `models/gen2-2026-10-09` present they play a whole round through the GUI's hidden-hands view with the real model, in debug. `cd blob-gui && bun run check` type-checks the frontend; `cargo run -p blob-gui --bin export-bindings` regenerates `src/lib/api.ts` after a command or type change.
 - `blob-nn` tests link libtorch: run them in **release** with the library path set (see Runtime environment). `tch` downloads libtorch per profile, and only `target/release` has it; a debug build would download it again.
   ```bash
   LIBTORCH_DIR="$(find target/release/build -maxdepth 6 -type d -name lib -path '*/libtorch/libtorch/lib' | head -n1)"
@@ -170,6 +177,15 @@ search: u_s = ŝ_s − λ·mean_{j≠s} ŝ_j at every leaf, exact at the round's
 - **Future inference:** Windows + Intel iGPU via ONNX Runtime.
 - **Self-play:** search actors at 32 threads (gen 1: with batch-5 lockstep, 32T beats 16T). Rollout actors (2026-10-09, gen-2.md §6 Phase 5 day 4): throughput grows with the physical cores up to 16 and is flat from 16 to 32 threads (±3%), so anything else running (benches, the learner's ~0.6 core) takes throughput in proportion to its threads; run benches beside them on few threads.
 - **GPU:** training only; GPU-batched inference was measured slower (gen-2.md §3.2).
+
+## Two machines
+
+One repo, one `master`, GitHub as the hub (reorganisation-plan.md):
+- **Windows laptop** (`C:\Github\BlobMaster`): code, `blob-engine` / `blob-bin` / `blob-gui` builds and tests, benches of committed models, playtests, deployment. No libtorch, no GPU training. Don't build `blob-nn` / `blob-train` here.
+- **Ubuntu box** (`ssh am5`, `~/Documents/Github/BlobMaster`, RTX 4060): training, long benches, run directories. `checkpoints/` lives only there (git-ignored weights). Everything in "Runtime environment" below is about this machine.
+- **Sync:** pull before working and push after, on either machine. A model meant for play or the GUI is copied into `models/<name>/` and committed (models/README.md); anything else moves with `scp am5:...`. Long runs are started from the laptop over `ssh am5` with `setsid nohup` (below), so closing the laptop doesn't stop them.
+- **Line endings:** `.gitattributes` makes every text file LF on both machines.
+- **Toolchain:** both on current stable Rust (1.100 as of 2026-11-30); Tauri needs ≥ 1.92.
 
 ## Runtime environment (anything that links `tch` or runs the export script)
 

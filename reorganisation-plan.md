@@ -1,0 +1,74 @@
+# Reorganisation: one repo, two machines
+
+Status, 2026-11-30: migration done on the laptop; the GUI is on `master`, ported to gen 2. What's left is the human playtest (§5) and a few clean-ups that need a decision (§6).
+
+## 1. Summary
+
+- **One repo, one `master`, GitHub as the hub.** The Windows laptop codes, builds the engine, CLI and GUI, playtests and deploys. The Ubuntu box (`ssh am5`, RTX 4060) trains and holds the run directories.
+- **The GUI is no longer a separate branch.** It was a git *worktree* of the old laptop clone (`C:\Github\BlobMaster-gui`, branch `gui`), built on gen-1 engine APIs. It is now `blob-gui/` on `master`, ported to the gen-2 model directory and search API, with its history merged in.
+- **The laptop is on the gen-2 history.** The old clone predated the 2026-10-05 history rewrite (gen-2.md §9). It is archived intact in `C:\Github\BlobMaster-gen1-old\`; `C:\Github\BlobMaster` now tracks `origin/master`, like am5.
+- **The model to test is `models/gen2-2026-10-09`.** On the laptop it reproduces am5's bench exactly (§4), so the next step is people playing it (§5).
+
+## 2. Machine roles
+
+| | Windows laptop | Ubuntu box (`am5`) |
+|---|---|---|
+| Path | `C:\Github\BlobMaster` | `~/Documents/Github/BlobMaster` |
+| Builds | `blob-engine`, `blob-bin`, `blob-gui` | everything; `blob-nn` / `blob-train` need libtorch + CUDA |
+| Does | code, tests, GUI, benches of committed models, playtests, packaging | pretrain / train runs, long benches, exploiter/league chains |
+| Holds | committed models (`models/`) | `checkpoints/` (git-ignored weights, run dirs) |
+| Toolchain | Rust stable 1.100, bun 1.3, node 22 | Rust stable 1.100, `.venv` (AGENTS.md, Runtime environment) |
+
+Rules:
+- Pull before working, push after, on either machine.
+- A model for play or the GUI is copied into `models/<name>/` and committed (models/README.md). Other files move with `scp am5:<path> .` over Tailscale.
+- Start long runs from the laptop: `ssh am5`, then `setsid nohup ... &` (AGENTS.md, Training), so a closed laptop doesn't stop them. Editing training code from the laptop works well over VS Code Remote-SSH.
+- A bare `cargo build` / `cargo test` builds only `blob-engine` and `blob-bin` (`default-members`), the crates that build on both machines. Everything else takes `-p`.
+- `.gitattributes` keeps every text file LF on both machines (`core.autocrlf=true` on the laptop used to show CRLF-only changes).
+
+## 3. What was done on 2026-11-30
+
+On the laptop:
+1. **Archived the old clone, nothing deleted.** Everything in it was moved to `C:\Github\BlobMaster-gen1-old\`: the gen-1 working tree, `checkpoints/` (1.9 GB, gen-1 model files that the rewritten history no longer has), `logs/`, the stray `blob-gui/` build folder, the worktree `BlobMaster-gui/` (with `node_modules`), and a full mirror of the old `.git` (3.7 GB pack; every branch, so `git -C C:\Github\BlobMaster-gen1-old log JAX` works). The `JAX` branch, the one thing nowhere else (GitHub deleted it), is also saved as `JAX-branch.bundle`.
+2. **Switched `C:\Github\BlobMaster` to the gen-2 history** in place (`.git` and `venv/` were locked by VS Code, so a rename-and-reclone wasn't possible): `master` = `origin/master` = am5's `d8285eb`.
+3. **Checked gen 2 on Windows:** `cargo build --release -p blob-bin` builds (ort CPU, `download-binaries`), and the bench reproduces am5 exactly (§4).
+4. **Merged the GUI:** `git merge -s ours origin/gui`, then only `blob-gui/` (and its plan, now `blob-gui/gui-development-plan.md`) taken from the branch, so `git log -- blob-gui` shows its history while the gen-1 engine stays out.
+5. **Ported the GUI to gen 2** (Phase 8's first item, gen-2.md §6):
+   - a model is a directory (`OnnxPolicy` / `OnnxValue`, layout-checked); the setup screen lists `models/` and `checkpoints/` and picks folders;
+   - suggestions (`blob-gui/src-tauri/src/ai.rs`): P alone by default (`greedy_action`, like `blobmaster play --bot network`), search optional (`mcts_search`, `search_action`), rule bot 2 without a model; per move P's probability, my expected points and the margin over the table from V on bid-weighted sampled deals; all from the public state (opponents' hands unknown);
+   - suggestions run off the UI thread; the model survives new games (it was dropped by `new_game` before);
+   - undo is real: it replays the event log (it used to only pop the log);
+   - tests: `cargo test -p blob-gui` (8 tests; a whole round with the real model through the GUI's hidden-hands view, in debug), `bun run check` clean.
+6. **Workspace:** `blob-gui/src-tauri` is a member; `default-members` = engine + bin; `.gitattributes`; the laptop's Rust updated 1.90 → 1.100 (Tauri needs ≥ 1.92; am5 was already on 1.100). Cargo.lock: Tauri held at 2.11 with its build-time crates at 2.6.3 (their 2.8 releases break `tauri` 2.11); the Linux GTK crates in the lock pin `toml` to 0.8.2 for every crate (it was 0.8.23; the old `gui` branch had the same).
+
+On am5 (after the push): `git pull`; `cargo test --release -p blob-train` (config schema and sample, `toml` 0.8.2) and `cargo build --release -p blob-bin -p blob-train` with the library path set.
+
+## 4. Is the model strong enough? Measured so far
+
+On the laptop, `blobmaster bench models/gen2-2026-10-09 --mode network --opponent rulebot2 --deals 512`:
+
+| | Laptop (2026-11-30) | am5 (2026-10-09) |
+|---|---|---|
+| Points per game vs four rule bot 2s | **+11.6 ± 0.7** | +11.6 ± 0.7 |
+| Win share (fair 0.20) | 0.363 | 0.36 |
+| Wall time | 534 s | — |
+
+Same numbers on the same deals: ONNX Runtime on Windows plays the model exactly as on Linux. Against the rule bot it scores +24.8 ± 1.7, and +5.8 ± 0.9 against rule bot 2r (models/README.md). G5's measured parts pass; **what's open is the human playtest**.
+
+## 5. Next steps
+
+1. **Terminal playtest (now, laptop).** `cargo build --release -p blob-bin`, then `./target/release/blobmaster play --model models/gen2-2026-10-09 --bot network`: full 5-player 7-card games, you against four copies of the model (or mix in rule bots). Log your score against theirs and your bids made. Pass mark set beforehand: over ~5 games the model finishes clearly above you on average and "feels strong" (few bids it obviously shouldn't make, no blunders a club player sees). Five games have a wide CI; this is a sanity check, not a measurement.
+2. **Real-table playtest with the GUI (now, laptop).** `cd blob-gui && bun install && bun run tauri dev`; pick `models/gen2-2026-10-09` on the setup screen, enter your hand and every card played. The overlay shows P's choice; try search (setup → Advanced → search ×100) on a few hands to see whether it disagrees. Note every suggestion that looks wrong, with the round saved (sessions are in `~/.blobmaster/sessions/`) so it can be replayed.
+3. **Decision.**
+   - *Strong enough:* package the GUI (Phase 8: Windows installer with the play model bundled as a Tauri resource, so `models/` isn't needed beside the exe), then Phase 7 (other table sizes) as an am5 job.
+   - *Not strong enough* (or to use the idle GPU meanwhile): launch the ready ~70-h chain on am5 (`checkpoints/chain-2026-10-09.sh`, gen-2.md §6 Phase 5, day 4). It needs nothing from the laptop and gives exploitability numbers and maybe a stronger league model. Check `nvidia-smi` first (2.8 GB was resident on 2026-11-30, the desktop session) and free disk (32 GB; `target/` takes 16 GB of it).
+
+## 6. Open clean-ups (need your decision)
+
+- **`C:\Github\BlobMaster-gen1-old\`** (≈ 6 GB with the mirrored `.git`): keep it until you're sure nothing in gen-1's `checkpoints/` is wanted, then zip it to external storage or delete it. Gen 2 treats gen-1 models as evidence only (gen-2.md Appendix A reproduces them from am5's archive).
+- **The laptop's `.git` still holds the old history** (≈ 3.7 GB) through the old local branches `JAX` and `gui` and the reflog. With the archive in place they can go: `git branch -D JAX gui && git reflog expire --expire=now --all && git gc --prune=now` shrinks it to the ~31 MB of the gen-2 history.
+- **The `gui` branch on GitHub** is merged; it is kept as tag `gui-gen1-final`. Delete it with `git push origin --delete gui`.
+- **am5's local `feature/gpu-server-experiment`** (unmerged; its findings are in gen-2.md §3.2): tag it (`git tag gpu-server-experiment feature/gpu-server-experiment`) and delete the branch, or leave it.
+- **`venv/`** in the laptop clone is a gen-1 Python venv (git-ignored, locked by VS Code during the move). Delete it when VS Code is closed; the laptop needs no Python for gen 2.
+- **rust-analyzer on the laptop** checks the whole workspace, which runs `torch-sys`'s build script (a CPU libtorch download, once). Harmless, but if it gets in the way, open only the crate you work on, or set `"rust-analyzer.check.workspace": false` in the VS Code settings.
+- **Search in the GUI:** search adds nothing at this model's strength (−0.0 ± 0.6 vs P), so it's off by default but kept: it costs nothing, and a stronger or different model may change that.

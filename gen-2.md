@@ -276,7 +276,7 @@ Training was **two thirds** of the iteration, mostly re-reading the same example
 | `logs/` (every tracked gen-1 log, including 10 INT8 ONNX files) | Gen-1 run output; reachable at tag `gen-1-final` |
 | Code comments citing retired documents (~50, half in `mcts.rs`) | Most sit in files deleted or rewritten here; remove the rest in the same pass |
 
-**Not in `master`: the `gui` branch** (reviewed 2026-10-02). It is a Tauri + Svelte copilot for a *real* table: the user enters their hand and every played card, and the app shows policy / MCTS visits per card. It adds only `blob-gui/` and a workspace entry, and runs its own per-deal MCTS loop on gen-1 engine APIs, so it won't build against gen 2. Port it in Phase 8. It shares this history, so the `.git` rewrite must include it (§9).
+**The GUI, `blob-gui/`** (reviewed 2026-10-02 on the `gui` branch; merged into `master` and ported to gen 2 on 2026-11-30, tag `gui-gen1-final` for the branch as it was). It is a Tauri + Svelte copilot for a *real* table: the user enters their hand and every played card, and the app shows, per legal card or bid, P's probability, my expected points this round (V on bid-weighted sampled deals) and the margin over the table; optionally search visits (`mcts_search`). Opponents' hands stay unknown: P reads only my cards, and the sampled deals come from the public state. A model is a directory (§5.3); without one, rule bot 2 suggests. Undo replays the session's event log.
 
 ---
 
@@ -1029,7 +1029,8 @@ Head to head: a vs four copies of b +0.09 ± 0.40, b vs four copies of a −0.23
 - Fine-tune per table size only if one model lags.
 
 **Phase 8 — Deployment**
-- Play UI: port the `gui` branch (§4) to the gen-2 model directory and search API.
+- [x] Play UI: port the `gui` branch (§4) to the gen-2 model directory and search API (2026-11-30: P alone by default, search optional, V's values in points; `cargo test -p blob-gui`).
+- Package the GUI (installer, the play model bundled) once the human playtest says the model is worth shipping.
 - Windows + Intel iGPU via ONNX Runtime (consider the OpenVINO execution provider).
 - Per-table-size models if Phase 7 needed them.
 
