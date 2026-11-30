@@ -8,7 +8,8 @@
 		evalDisplayLabel,
 		primaryMetric,
 		secondaryMetric,
-		winRateTint
+		evalTint,
+		fmtPoints
 	} from '$lib/evalUtils';
 
 	interface Props {
@@ -55,7 +56,7 @@
 	let recommendedCard = $derived(playSuggestion?.recommended_card ?? null);
 	let valueEstimate = $derived(playSuggestion?.value_estimate ?? null);
 	let simsCompleted = $derived(playSuggestion?.sims_completed ?? 0);
-	let depth = $derived(playSuggestion?.depth ?? 0);
+	let source = $derived(playSuggestion?.source ?? '—');
 
 	let perCardEvals = $derived<CardEval[]>(playSuggestion?.per_card ?? []);
 	let evalByCard = $derived(new Map(perCardEvals.map((e) => [e.card, e])));
@@ -112,9 +113,7 @@
 	}
 
 	function statusValue(): string {
-		if (valueEstimate === null) return '—';
-		const sign = valueEstimate >= 0 ? '+' : '';
-		return sign + valueEstimate.toFixed(2);
+		return fmtPoints(valueEstimate);
 	}
 </script>
 
@@ -122,9 +121,9 @@
 
 <div class="hand-panel">
 	<header class="status">
-		<span class="status-cell">MCTS: <strong>{simsCompleted}</strong></span>
-		<span class="status-cell">depth <strong>{depth}</strong></span>
-		<span class="status-cell">v=<strong>{statusValue()}</strong></span>
+		<span class="status-cell" title="What made the suggestion">{source}</span>
+		{#if simsCompleted > 0}<span class="status-cell">sims <strong>{simsCompleted}</strong></span>{/if}
+		<span class="status-cell" title="My expected points this round (value net)">exp. <strong>{statusValue()}</strong> pts</span>
 		<span class="status-cell"
 			>round <strong>{myRoundScore}</strong>{myBid !== null ? ` / ${myBid}` : ''}{roundDelta !==
 			null
@@ -147,7 +146,7 @@
 			{@const legal = isLegal(card)}
 			{@const recommended = isHumanTurn && recommendedCard === card}
 			{@const entry = evalByCard.get(card)}
-			{@const tint = entry && legal && !evalOff ? winRateTint(entry, perCardEvals) : 'transparent'}
+			{@const tint = entry && legal && !evalOff ? evalTint(entry, perCardEvals) : 'transparent'}
 			<button
 				type="button"
 				class="card"
@@ -221,12 +220,12 @@
 					/>
 				</label>
 				<label class="setting">
-					<span>MCTS sims</span>
+					<span title="Search simulations per sampled deal; 0 = network only">search sims</span>
 					<input
 						type="number"
 						min="0"
-						max="4000"
-						step="50"
+						max="1000"
+						step="25"
 						value={settings.mcts_simulations}
 						oninput={(e) =>
 							updateField(
@@ -236,7 +235,7 @@
 					/>
 				</label>
 				<label class="setting">
-					<span>determinizations</span>
+					<span title="Sampled deals for search and value estimates">sampled deals</span>
 					<input
 						type="number"
 						min="1"
@@ -260,10 +259,10 @@
 								(e.currentTarget as HTMLSelectElement).value as EvalDisplay
 							)}
 					>
-						<option value="win-rate">win-rate</option>
+						<option value="expected-points">exp. points</option>
 						<option value="policy">policy</option>
 						<option value="mcts-visits">visits</option>
-						<option value="value">value</option>
+						<option value="margin">margin</option>
 						<option value="off">off</option>
 					</select>
 				</label>

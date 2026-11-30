@@ -80,11 +80,16 @@ pub struct GameConfig {
 /// Engine-side knobs that change between calls but live for the session.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Type)]
 pub struct EngineSettings {
-    /// Softmax temperature applied to policy outputs (0.0–2.0). 1.0 = identity.
+    /// Temperature applied to the displayed policy (0.0–2.0): `p^(1/T)`,
+    /// renormalized. 1.0 = P as it is. Never changes the recommendation.
     pub temperature: f32,
-    /// MCTS simulation budget. 0 = pure-policy mode (no tree).
+    /// Search simulations per sampled deal for card plays. 0 = P alone
+    /// (the default: the play model is past what search improves on,
+    /// models/README.md). With search on, bids use the engine's default
+    /// bid budget (20 deals × 25).
     pub mcts_simulations: u32,
-    /// Number of belief determinizations to average per AI suggestion.
+    /// Sampled deals: per play search, and for the value estimates (V on
+    /// each deal; at most 32).
     pub determinization_samples: u8,
     /// Optional fixed seed — `None` means time-seeded each call.
     pub deterministic_seed: Option<u64>,
@@ -101,10 +106,10 @@ impl Default for EngineSettings {
     fn default() -> Self {
         Self {
             temperature: 1.0,
-            mcts_simulations: 400,
+            mcts_simulations: 0,
             determinization_samples: 8,
             deterministic_seed: None,
-            eval_display: EvalDisplay::WinRate,
+            eval_display: EvalDisplay::ExpectedPoints,
             show_grid_eval: false,
         }
     }
@@ -113,31 +118,41 @@ impl Default for EngineSettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum EvalDisplay {
-    WinRate,
+    /// My expected points this round after the move (V on sampled deals).
+    #[serde(alias = "win-rate")]
+    ExpectedPoints,
+    /// P's probability.
     Policy,
+    /// Search visits (search on only).
     MctsVisits,
-    Value,
+    /// My expected margin over the table's mean, in points: search's value
+    /// when search ran, V's otherwise.
+    #[serde(alias = "value")]
+    Margin,
     Off,
 }
 
 // ---- model ---------------------------------------------------------------
 
-/// Metadata about a discovered or loaded ONNX model file.
-///
-/// `d_model`, `n_layers`, `n_heads` are populated only after a successful
-/// `load_model` call (read from the session's input shapes); discovery via
-/// `list_models` leaves them `None`.
+/// A gen-2 model directory (`policy.onnx`, `value.onnx`, `meta.json`;
+/// gen-2.md §5.3), discovered or loaded.
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ModelInfo {
+    /// The model directory.
     pub path: PathBuf,
+    /// Display name: the directory's name, or `<run>/step-N` for a run's
+    /// `models/step-N/model`.
     pub file_name: String,
+    /// `policy.onnx` + `value.onnx`.
     pub size_bytes: u64,
-    /// Last-modified time as a Unix epoch in seconds. `None` if the
-    /// filesystem doesn't expose it (rare on Windows/Linux/macOS).
+    /// `policy.onnx`'s last-modified time, Unix seconds.
     pub modified_unix_secs: Option<u64>,
-    pub d_model: Option<u32>,
-    pub n_layers: Option<u32>,
-    pub n_heads: Option<u32>,
+    /// `value.onnx` is present (needed for search and the value estimates).
+    pub has_value: bool,
+    /// `meta.json`'s `layout_id` (e.g. `layout-4`).
+    pub layout_id: Option<String>,
+    /// `meta.json`'s `learner_step`.
+    pub learner_step: Option<u64>,
 }
 
 // ---- snapshot ------------------------------------------------------------
@@ -212,18 +227,29 @@ pub struct CompletedTrick {
 // ---- AI suggestion -------------------------------------------------------
 
 /// Per-card eval annotation rendered on the bottom-left magnified hand and,
-/// optionally, on the right CardGrid (Session 9.7).
+/// optionally, on the right CardGrid. Values are `None` without a value
+/// net (no model, or a model directory without `value.onnx`).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
 pub struct CardEval {
     pub card: u8,
-    /// Network policy ∈ [0, 1], renormalized over the legal subset.
+    /// P's probability ∈ [0, 1] over the legal cards (temperature applied).
     pub policy: f32,
-    /// MCTS visits at the root child for this card. 0 if `mcts_simulations == 0`.
+    /// Search visits for this card. 0 when search is off.
     pub mcts_visits: u32,
-    /// MCTS Q-value ∈ [-1, 1] for the acting player.
-    pub mcts_value: f32,
-    /// Determinization-averaged win-rate ∈ [0, 1].
-    pub win_rate: f32,
+    /// My expected margin over the table's mean after this card, in points.
+    pub margin: Option<f32>,
+    /// My expected points this round after this card.
+    pub expected_points: Option<f32>,
+}
+
+/// [`CardEval`] for a bid.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Type)]
+pub struct BidEval {
+    pub bid: u8,
+    pub policy: f32,
+    pub mcts_visits: u32,
+    pub margin: Option<f32>,
+    pub expected_points: Option<f32>,
 }
 
 /// Reply from `request_ai_suggestion`. Either bidding or playing.
@@ -231,17 +257,24 @@ pub struct CardEval {
 #[serde(tag = "phase", rename_all = "kebab-case")]
 pub enum AiSuggestion {
     Bidding {
-        /// Index `b` ∈ 0..=cards_dealt (illegal entries clamped to 0).
+        /// P's probability of bid `b`, `b` ∈ 0..=cards_dealt (illegal = 0).
         policy: Vec<f32>,
+        /// One entry per legal bid.
+        per_bid: Vec<BidEval>,
         recommended_bid: u8,
-        value_estimate: f32,
+        /// My expected points this round, before bidding (V).
+        value_estimate: Option<f32>,
+        sims_completed: u32,
+        /// What made the suggestion, e.g. `network (P alone)`, `search 20x25`.
+        source: String,
     },
     Playing {
         per_card: Vec<CardEval>,
         recommended_card: u8,
-        value_estimate: f32,
+        /// My expected points this round, now (V).
+        value_estimate: Option<f32>,
         sims_completed: u32,
-        depth: u32,
+        source: String,
     },
 }
 
@@ -407,6 +440,8 @@ pub enum GuiError {
     SessionNotFound(String),
     #[error("not yet implemented: {0}")]
     NotImplemented(String),
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 impl From<std::io::Error> for GuiError {

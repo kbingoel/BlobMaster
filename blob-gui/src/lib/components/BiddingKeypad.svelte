@@ -56,12 +56,13 @@
 	);
 	let recommendedBid = $derived(bidSuggestion?.recommended_bid ?? null);
 
-	// Top-3 bids sorted by policy probability, filtered to non-zero entries.
+	// Top-3 bids by policy probability (non-zero), with expected points.
 	let topBids = $derived.by(() => {
-		if (!bidSuggestion) return [] as { bid: number; prob: number }[];
-		return bidSuggestion.policy
-			.map((prob, bid) => ({ bid, prob }))
-			.filter((e) => e.prob > 0)
+		if (!bidSuggestion) return [] as { bid: number; prob: number; points: number | null }[];
+		const rec = bidSuggestion.recommended_bid;
+		return bidSuggestion.per_bid
+			.map((e) => ({ bid: e.bid, prob: e.policy, points: e.expected_points }))
+			.filter((e) => e.prob > 0 || e.bid === rec)
 			.sort((a, b) => b.prob - a.prob)
 			.slice(0, 3);
 	});
@@ -148,11 +149,12 @@
 					>
 						<span class="ai-bid-val">{entry.bid}</span>
 						<span class="ai-bid-prob">{(entry.prob * 100).toFixed(0)}%</span>
+						{#if entry.points !== null}<span class="ai-bid-prob" title="My expected points this round with this bid">{entry.points.toFixed(1)} pts</span>{/if}
 					</button>
 				{/each}
 			</div>
 			<div class="ai-hint">
-				v={bidSuggestion.value_estimate.toFixed(2)} · press
+				{bidSuggestion.source}{#if bidSuggestion.value_estimate !== null} · exp. {bidSuggestion.value_estimate.toFixed(1)} pts{/if} · press
 				<kbd>Enter</kbd> for recommended
 			</div>
 		</div>

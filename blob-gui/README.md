@@ -20,9 +20,30 @@ bun tauri build    # produces a release exe under ../target/release/
 
 The Windows installer step is intentionally skipped in the current release scope.
 
-## Model files
+## Models
 
-The GUI takes any ONNX model exported by [`scripts/export_onnx.py`](../scripts/export_onnx.py). The setup screen has a file picker plus a recents list and a `checkpoints/` scanner. The architecture (d_model, n_layers, n_heads) is read at load time from the graph — no metadata file required. Without a model, the AI surface falls back to the engine's heuristic evaluator and games still play.
+A model is a gen-2 **directory**: `policy.onnx` (P), `value.onnx` (V), `meta.json` ([gen-2.md](../gen-2.md) §5.3, [models/README.md](../models/README.md)). The setup screen lists the directories under the repo's `models/` (the committed play models; start with `models/gen2-2026-10-09`) and `checkpoints/` (run outputs, on the training machine), keeps a recents list, and has a folder picker. Both networks check the encoder layout they were exported with, so a model from another layout (or a gen-1 single `.onnx` file) is refused at load.
+
+What the overlay shows, per legal card or bid ([src-tauri/src/ai.rs](src-tauri/src/ai.rs)):
+
+| Field | Meaning |
+|---|---|
+| policy | P's probability (the display temperature applied) |
+| expected points | my expected points this round after the move: V on sampled deals, weighted by the bids made |
+| margin | my expected points minus the table's mean: search's value when search ran, V's otherwise |
+| visits | search visits (search on only) |
+
+The recommendation is P's top move by default ("network only", like `blobmaster play --bot network`): the play model is past what search improves on. Setting search simulations above 0 runs `mcts_search` (plays: sampled deals × simulations; bids: the engine's 20 × 25). Without a model, suggestions come from rule bot 2. Without `value.onnx`, values show `—` and search is off.
+
+Everything is computed from the public state: the opponents' hands are never known. P reads only your cards, and the sampled deals deal the unseen cards consistent with the voids shown.
+
+## Tests
+
+```sh
+cargo test -p blob-gui    # from the repo root: sessions, undo, suggestions (real model if models/ has it)
+bun run check             # frontend type check
+cargo run -p blob-gui --bin export-bindings   # regenerate src/lib/api.ts after a command/type change
+```
 
 ## Card-grid contract
 

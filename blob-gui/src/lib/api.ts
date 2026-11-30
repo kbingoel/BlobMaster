@@ -5,17 +5,13 @@
 
 
 export const commands = {
-/**
- * Smoke command from Session 9.1 — kept alive so the existing
- * `+page.svelte` button still has something to call.
- */
 async engineVersion() : Promise<string> {
     return await TAURI_INVOKE("engine_version");
 },
 /**
- * Scan `checkpoints/` for `*.onnx` files. Sorted by modified-time, newest
- * first. The recents list is queried separately via [`list_recent_models`]
- * so the setup screen can render the two in distinct sections.
+ * Model directories in the repo's `models/` (the committed play models)
+ * and `checkpoints/` (run outputs, on the training machine): `models/`
+ * first, then newest first.
  */
 async listModels() : Promise<Result<ModelInfo[], GuiError>> {
     try {
@@ -26,8 +22,8 @@ async listModels() : Promise<Result<ModelInfo[], GuiError>> {
 }
 },
 /**
- * Recently loaded models, most-recent first. Entries whose underlying
- * file is missing are silently dropped.
+ * Recently loaded models, most-recent first. Entries that are no longer
+ * model directories (deleted, or gen-1 `.onnx` files) are dropped.
  */
 async listRecentModels() : Promise<Result<ModelInfo[], GuiError>> {
     try {
@@ -38,14 +34,9 @@ async listRecentModels() : Promise<Result<ModelInfo[], GuiError>> {
 }
 },
 /**
- * Load an ONNX model. Validates the file by constructing an
- * `OnnxEvaluator`; on success it's installed onto the active session
- * (if any) and the path is promoted to the head of the recents list.
- * 
- * Architecture metadata (`d_model`, `n_layers`, `n_heads`) is not derivable
- * from the public ONNX I/O contract — those dims live in initializer
- * shapes the `ort` crate doesn't surface. Returned as `None`; the setup
- * screen displays only the file size + modified time when they are.
+ * Load a model directory (or the directory of a picked `.onnx` file).
+ * It becomes the app's model, installed on the live session too, and
+ * heads the recents list.
  */
 async loadModel(path: string) : Promise<Result<ModelInfo, GuiError>> {
     try {
@@ -56,8 +47,18 @@ async loadModel(path: string) : Promise<Result<ModelInfo, GuiError>> {
 }
 },
 /**
- * Promote `path` to the head of the recents list. Idempotent — calling
- * with the same path twice doesn't duplicate it.
+ * Drop the loaded model: suggestions fall back to rule bot 2.
+ */
+async unloadModel() : Promise<Result<null, GuiError>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("unload_model") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
+/**
+ * Promote `path` to the head of the recents list. Idempotent.
  */
 async addRecentModel(path: string) : Promise<Result<ModelInfo[], GuiError>> {
     try {
@@ -69,8 +70,7 @@ async addRecentModel(path: string) : Promise<Result<ModelInfo[], GuiError>> {
 },
 /**
  * Initialize a fresh game from the setup screen and replace any prior
- * session. Returns the initial snapshot (Bidding phase, no hands dealt
- * to opponents — opponents stay empty until belief sampling).
+ * session. Returns the initial snapshot (Bidding phase, no hands known).
  */
 async newGame(config: GameConfig) : Promise<Result<SessionSnapshot, GuiError>> {
     try {
@@ -81,13 +81,8 @@ async newGame(config: GameConfig) : Promise<Result<SessionSnapshot, GuiError>> {
 }
 },
 /**
- * Record the human's hand for the current round.
- * 
- * Validates count == `cards_dealt`, stores the bitmask on
- * `session.human_hand`, and writes through to `state.hands[human_seat]`.
- * Other seats remain empty — belief sampling will fill them at AI time.
- * Also seeds the engine RNG so opponents' "hands" can be drawn for
- * determinization later (Session 9.6).
+ * Record the human's hand for the current round (count == cards dealt).
+ * Other seats stay empty: the belief sampler deals them at AI time.
  */
 async setHumanHand(cards: number[]) : Promise<Result<SessionSnapshot, GuiError>> {
     try {
@@ -98,7 +93,7 @@ async setHumanHand(cards: number[]) : Promise<Result<SessionSnapshot, GuiError>>
 }
 },
 /**
- * Submit the active player's bid. Wraps [`apply_bid`].
+ * Submit the active player's bid.
  */
 async submitBid(seat: number, bid: number) : Promise<Result<SessionSnapshot, GuiError>> {
     try {
@@ -109,15 +104,7 @@ async submitBid(seat: number, bid: number) : Promise<Result<SessionSnapshot, Gui
 }
 },
 /**
- * Record a card played by `seat`. Public-state-only wrapper around
- * [`apply_play`].
- * 
- * For the human seat we hold the real hand and the engine's `legal_plays`
- * mask is authoritative. For opponents we don't know their hand at all —
- * we synthesize a one-card hand consisting of just the played card so
- * `apply_play` can run its trick bookkeeping uniformly. The card is
- * validated against public knowledge (not already played, not in the
- * human's hand, in range) before being recorded.
+ * Record a card played by `seat` (see `GameSession::play`).
  */
 async recordCardPlayed(seat: number, card: number) : Promise<Result<SessionSnapshot, GuiError>> {
     try {
@@ -128,17 +115,11 @@ async recordCardPlayed(seat: number, card: number) : Promise<Result<SessionSnaps
 }
 },
 /**
- * Run an AI suggestion on the current state.
- * 
- * Uses the loaded `OnnxEvaluator` if one is installed on the session,
- * otherwise falls back to `HeuristicEvaluator` so the AI surface stays
- * usable without a trained model. Per-card metrics are averaged across
- * `determinization_samples` belief samples; visit counts are summed.
- * 
- * Streaming `ai-thinking` progress events and a CancellationToken are
- * out of scope for this pass — the heuristic path completes well under
- * the 1.5 s budget and the on-NN path can be split into a tokio task in
- * a follow-up without touching the result shape.
+ * A suggestion for the human's current decision (`ai::suggest`): P
+ * alone by default, search when `mcts_simulations > 0`, rule bot 2
+ * without a model. The session is copied out and the lock released, and
+ * the work runs on a blocking thread, so the window never freezes during
+ * a search.
  */
 async requestAiSuggestion() : Promise<Result<AiSuggestion, GuiError>> {
     try {
@@ -157,11 +138,8 @@ async updateEngineSettings(settings: EngineSettings) : Promise<Result<null, GuiE
 }
 },
 /**
- * Pop the last event from the session log.
- * 
- * **Stub** — replay-from-checkpoint logic lands in Session 9.8. For now
- * the event is removed from the log but state is not rewound, so this
- * only signals "I tried to undo" to the frontend.
+ * Undo the last event (hand entry, bid, card or round advance): the game
+ * is replayed from its start without it (`GameSession::undo`).
  */
 async undoLastEvent() : Promise<Result<SessionSnapshot, GuiError>> {
     try {
@@ -188,11 +166,8 @@ async roundSummary() : Promise<Result<RoundSummary, GuiError>> {
 },
 /**
  * Score the just-finished round and either deal the next round (Bidding
- * phase) or transition to `Complete`. Wraps [`engine_advance_round`].
- * 
- * Resets the per-round bookkeeping the GUI tracks alongside the engine —
- * `human_hand` (cleared so `set_human_hand` is required again next round)
- * and `bid_placed`. Appends an [`GameEvent::AdvanceRound`] event to the log.
+ * phase) or transition to `Complete` (see `GameSession::advance_round`).
+ * The human enters their hand again for the new round.
  */
 async advanceRound() : Promise<Result<SessionSnapshot, GuiError>> {
     try {
@@ -346,7 +321,7 @@ async saveAppSettings(settings: AppSettings) : Promise<Result<null, GuiError>> {
 /**
  * Reply from `request_ai_suggestion`. Either bidding or playing.
  */
-export type AiSuggestion = { phase: "bidding"; policy: number[]; recommended_bid: number; value_estimate: number } | { phase: "playing"; per_card: CardEval[]; recommended_card: number; value_estimate: number; sims_completed: number; depth: number }
+export type AiSuggestion = { phase: "bidding"; policy: number[]; per_bid: BidEval[]; recommended_bid: number; value_estimate: number | null; sims_completed: number; source: string } | { phase: "playing"; per_card: CardEval[]; recommended_card: number; value_estimate: number | null; sims_completed: number; source: string }
 /**
  * Form values persisted to `~/.blobmaster/settings.json` so the setup
  * screen survives across launches.
@@ -369,26 +344,31 @@ players: PlayerConfig[]; engine_settings: EngineSettings;
  */
 last_model_path: string | null }
 /**
+ * [`CardEval`] for a bid.
+ */
+export type BidEval = { bid: number; policy: number; mcts_visits: number; margin: number | null; expected_points: number | null }
+/**
  * Per-card eval annotation rendered on the bottom-left magnified hand and,
- * optionally, on the right CardGrid (Session 9.7).
+ * optionally, on the right CardGrid. Values are `None` without a value
+ * net (no model, or a model directory without `value.onnx`).
  */
 export type CardEval = { card: number; 
 /**
- * Network policy ∈ [0, 1], renormalized over the legal subset.
+ * P's probability ∈ [0, 1] over the legal cards (temperature applied).
  */
 policy: number; 
 /**
- * MCTS visits at the root child for this card. 0 if `mcts_simulations == 0`.
+ * Search visits for this card. 0 when search is off.
  */
 mcts_visits: number; 
 /**
- * MCTS Q-value ∈ [-1, 1] for the acting player.
+ * My expected margin over the table's mean after this card, in points.
  */
-mcts_value: number; 
+margin: number | null; 
 /**
- * Determinization-averaged win-rate ∈ [0, 1].
+ * My expected points this round after this card.
  */
-win_rate: number }
+expected_points: number | null }
 export type CompletedTrick = { leader: number; winner: number; suit_led: number; 
 /**
  * In play order, length == num_players.
@@ -399,15 +379,20 @@ plays: TrickPlay[] }
  */
 export type EngineSettings = { 
 /**
- * Softmax temperature applied to policy outputs (0.0–2.0). 1.0 = identity.
+ * Temperature applied to the displayed policy (0.0–2.0): `p^(1/T)`,
+ * renormalized. 1.0 = P as it is. Never changes the recommendation.
  */
 temperature: number; 
 /**
- * MCTS simulation budget. 0 = pure-policy mode (no tree).
+ * Search simulations per sampled deal for card plays. 0 = P alone
+ * (the default: the play model is past what search improves on,
+ * models/README.md). With search on, bids use the engine's default
+ * bid budget (20 deals × 25).
  */
 mcts_simulations: number; 
 /**
- * Number of belief determinizations to average per AI suggestion.
+ * Sampled deals: per play search, and for the value estimates (V on
+ * each deal; at most 32).
  */
 determinization_samples: number; 
 /**
@@ -424,7 +409,24 @@ eval_display: EvalDisplay;
  * the 52-cell grid uncluttered.
  */
 show_grid_eval?: boolean }
-export type EvalDisplay = "win-rate" | "policy" | "mcts-visits" | "value" | "off"
+export type EvalDisplay = 
+/**
+ * My expected points this round after the move (V on sampled deals).
+ */
+"expected-points" | 
+/**
+ * P's probability.
+ */
+"policy" | 
+/**
+ * Search visits (search on only).
+ */
+"mcts-visits" | 
+/**
+ * My expected margin over the table's mean, in points: search's value
+ * when search ran, V's otherwise.
+ */
+"margin" | "off"
 /**
  * Pre-game configuration (the form on `/setup`).
  */
@@ -462,20 +464,41 @@ export type GamePhase = "bidding" | "playing" | "scoring" | "complete"
  * Tagged error type crossing the bridge. `anyhow::Error` is intentionally
  * not used: the frontend needs to discriminate on `kind`.
  */
-export type GuiError = { kind: "no-session" } | { kind: "invalid-config"; message: string } | { kind: "model-not-loaded" } | { kind: "model-load-failed"; message: string } | { kind: "illegal-action"; message: string } | { kind: "wrong-phase"; message: string } | { kind: "io"; message: string } | { kind: "session-not-found"; message: string } | { kind: "not-implemented"; message: string }
+export type GuiError = { kind: "no-session" } | { kind: "invalid-config"; message: string } | { kind: "model-not-loaded" } | { kind: "model-load-failed"; message: string } | { kind: "illegal-action"; message: string } | { kind: "wrong-phase"; message: string } | { kind: "io"; message: string } | { kind: "session-not-found"; message: string } | { kind: "not-implemented"; message: string } | { kind: "internal"; message: string }
 /**
- * Metadata about a discovered or loaded ONNX model file.
- * 
- * `d_model`, `n_layers`, `n_heads` are populated only after a successful
- * `load_model` call (read from the session's input shapes); discovery via
- * `list_models` leaves them `None`.
+ * A gen-2 model directory (`policy.onnx`, `value.onnx`, `meta.json`;
+ * gen-2.md §5.3), discovered or loaded.
  */
-export type ModelInfo = { path: string; file_name: string; size_bytes: number; 
+export type ModelInfo = { 
 /**
- * Last-modified time as a Unix epoch in seconds. `None` if the
- * filesystem doesn't expose it (rare on Windows/Linux/macOS).
+ * The model directory.
  */
-modified_unix_secs: number | null; d_model: number | null; n_layers: number | null; n_heads: number | null }
+path: string; 
+/**
+ * Display name: the directory's name, or `<run>/step-N` for a run's
+ * `models/step-N/model`.
+ */
+file_name: string; 
+/**
+ * `policy.onnx` + `value.onnx`.
+ */
+size_bytes: number; 
+/**
+ * `policy.onnx`'s last-modified time, Unix seconds.
+ */
+modified_unix_secs: number | null; 
+/**
+ * `value.onnx` is present (needed for search and the value estimates).
+ */
+has_value: boolean; 
+/**
+ * `meta.json`'s `layout_id` (e.g. `layout-4`).
+ */
+layout_id: string | null; 
+/**
+ * `meta.json`'s `learner_step`.
+ */
+learner_step: number | null }
 /**
  * One row of the players list. Order in `AppSettings.players` is play
  * order — the row at index 0 plays first in trick 1 and bids first; the

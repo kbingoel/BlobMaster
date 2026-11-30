@@ -20,10 +20,10 @@
 	// through `update_engine_settings` on every change.
 	let engineSettings = $state<EngineSettings>({
 		temperature: 1.0,
-		mcts_simulations: 400,
+		mcts_simulations: 0,
 		determinization_samples: 8,
 		deterministic_seed: null,
-		eval_display: 'win-rate',
+		eval_display: 'expected-points',
 		show_grid_eval: false
 	});
 

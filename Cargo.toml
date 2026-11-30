@@ -5,6 +5,15 @@ members = [
     "blob-nn",
     "blob-bin",
     "blob-train",
+    "blob-gui/src-tauri",
+]
+# A bare `cargo build` / `cargo test` builds only the crates that build on
+# both machines (pure Rust + ort). The others are opt-in with `-p`:
+# `blob-nn` / `blob-train` link libtorch (the Ubuntu training box), and
+# `blob-gui` links Tauri (WebView2 on Windows; webkit2gtk on Linux).
+default-members = [
+    "blob-engine",
+    "blob-bin",
 ]
 
 [workspace.package]

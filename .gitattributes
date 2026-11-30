@@ -1,0 +1,12 @@
+# One line-ending policy for both machines (Windows laptop, Ubuntu box):
+# text is LF in the repo and in every working copy, whatever core.autocrlf
+# says, so a checkout on Windows doesn't show every file as modified.
+* text=auto eol=lf
+
+# Binary assets
+*.onnx binary
+*.png binary
+*.ico binary
+*.icns binary
+*.ot binary
+*.bin binary

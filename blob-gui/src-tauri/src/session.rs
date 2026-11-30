@@ -5,14 +5,20 @@
 //! locally. Per-session bookkeeping that the engine doesn't track lives on
 //! `GameSession`: human seat, model handle, engine knobs, event log for undo.
 
+use std::sync::Arc;
+
+use rand::SeedableRng;
+use rand_xoshiro::Xoshiro256PlusPlus;
 use serde::{Deserialize, Serialize};
 
-use blob_engine::bidding::{forbidden_bid, legal_bids};
+use blob_engine::bidding::{apply_bid, forbidden_bid, legal_bids};
 use blob_engine::card::NUM_CARDS;
-use blob_engine::onnx::OnnxEvaluator;
-use blob_engine::playing::legal_plays;
+use blob_engine::game::advance_round as engine_advance_round;
+use blob_engine::playing::{apply_play, legal_plays};
 use blob_engine::round::total_rounds;
 use blob_engine::state::{BlobState, GamePhase as EnginePhase, MAX_PLAYERS};
+
+use crate::ai::GuiModel;
 
 /// Trump suits 0..=3 (♠♥♣♦) plus 4 = no-trump.
 pub const MAX_TRUMP_VALUE: u8 = 4;
@@ -58,7 +64,8 @@ pub struct GameSession {
     pub human_hand: u64,
     pub trump_mode: TrumpMode,
     pub player_names: Vec<String>,
-    pub evaluator: Option<OnnxEvaluator>,
+    /// The loaded model, shared with `AppState` so it survives new games.
+    pub model: Option<Arc<GuiModel>>,
     pub engine_settings: EngineSettings,
     pub event_log: Vec<GameEvent>,
     /// Tracks which seats have placed their bid this round (in dealer-order
@@ -86,7 +93,7 @@ impl GameSession {
             trump_mode: config.trump_mode,
             player_names: config.player_names.clone(),
             config,
-            evaluator: None,
+            model: None,
             engine_settings: EngineSettings::default(),
             event_log: Vec::new(),
             bid_placed: [false; MAX_PLAYERS],
@@ -94,8 +101,8 @@ impl GameSession {
         })
     }
 
-    /// Snapshot used by `save_session`. Drops the loaded ONNX evaluator —
-    /// model selection is per-launch and the user re-picks on resume.
+    /// Snapshot used by `save_session`. Drops the loaded model — model
+    /// selection is per-launch and the user re-picks on resume.
     pub fn to_persisted(&self) -> PersistedSession {
         PersistedSession {
             version: PERSISTED_SESSION_VERSION,
@@ -112,8 +119,8 @@ impl GameSession {
         }
     }
 
-    /// Inverse of `to_persisted`. The evaluator is left empty — the caller
-    /// installs one via `load_model` if AI suggestions are needed.
+    /// Inverse of `to_persisted`. The model is left empty — the caller
+    /// installs the app's model, if one is loaded.
     pub fn from_persisted(p: PersistedSession) -> GuiResult<Self> {
         if p.version != PERSISTED_SESSION_VERSION {
             return Err(GuiError::InvalidConfig(format!(
@@ -135,7 +142,7 @@ impl GameSession {
             human_hand: p.human_hand,
             trump_mode: p.trump_mode,
             player_names: p.player_names,
-            evaluator: None,
+            model: None,
             engine_settings: p.engine_settings,
             event_log: p.event_log,
             bid_placed: p.bid_placed,
@@ -238,8 +245,146 @@ impl GameSession {
             legal_plays: legal_plays_vec,
             forbidden_bid: forbidden,
             event_log_len: self.event_log.len() as u32,
-            model_loaded: self.evaluator.is_some(),
+            model_loaded: self.model.is_some(),
         }
+    }
+
+    // ---- actions -------------------------------------------------------
+    //
+    // Every state change goes through `apply_event`, so the event log can
+    // replay the game: undo is "drop the last event, replay the rest".
+
+    /// Validate and apply one event, then append it to the log.
+    pub fn apply_event(&mut self, event: GameEvent) -> GuiResult<()> {
+        match &event {
+            GameEvent::SetHumanHand { cards } => self.set_human_hand(cards)?,
+            GameEvent::Bid { seat, bid } => self.bid(*seat, *bid)?,
+            GameEvent::Play { seat, card } => self.play(*seat, *card)?,
+            GameEvent::AdvanceRound => self.advance_round()?,
+        }
+        self.event_log.push(event);
+        Ok(())
+    }
+
+    /// Undo the last event: rebuild the session from its config and replay
+    /// the log without it. Trump overrides, names, settings and the model
+    /// are kept as they are now.
+    pub fn undo(&mut self) -> GuiResult<()> {
+        let mut events = std::mem::take(&mut self.event_log);
+        if events.pop().is_none() {
+            return Err(GuiError::IllegalAction("nothing to undo".into()));
+        }
+        let mut fresh = GameSession::from_config(self.config.clone())?;
+        fresh.player_names = self.player_names.clone();
+        fresh.trump_overrides = std::mem::take(&mut self.trump_overrides);
+        fresh.apply_trump_override(fresh.state.round_idx);
+        for e in events {
+            fresh.apply_event(e).map_err(|e| GuiError::Internal(format!("replaying the event log: {e}")))?;
+        }
+        fresh.model = self.model.take();
+        fresh.engine_settings = self.engine_settings;
+        *self = fresh;
+        Ok(())
+    }
+
+    fn set_human_hand(&mut self, cards: &[u8]) -> GuiResult<()> {
+        if self.state.phase() != EnginePhase::Bidding {
+            return Err(GuiError::WrongPhase("the hand is entered before the bids".into()));
+        }
+        let cards_dealt = self.state.cards_dealt as usize;
+        if cards.len() != cards_dealt {
+            return Err(GuiError::InvalidConfig(format!(
+                "expected {cards_dealt} cards, got {}",
+                cards.len()
+            )));
+        }
+        let mask = indices_to_hand(cards)?;
+        self.human_hand = mask;
+        // Other seats stay empty: the belief sampler deals them at AI time.
+        self.state.hands[self.human_seat as usize] = mask;
+        Ok(())
+    }
+
+    fn bid(&mut self, seat: u8, bid: u8) -> GuiResult<()> {
+        if self.state.phase() != EnginePhase::Bidding {
+            return Err(GuiError::WrongPhase(format!("phase is {:?}, not Bidding", self.state.phase())));
+        }
+        if seat != self.state.current_player {
+            return Err(GuiError::IllegalAction(format!(
+                "seat {seat} bid out of turn (current={})",
+                self.state.current_player
+            )));
+        }
+        let mask = legal_bids(&self.state);
+        if bid >= 16 || (mask >> bid) & 1 == 0 {
+            return Err(GuiError::IllegalAction(format!("bid {bid} not in legal mask {mask:b}")));
+        }
+        apply_bid(&mut self.state, bid);
+        self.bid_placed[seat as usize] = true;
+        Ok(())
+    }
+
+    /// Record a card played by `seat`. For the human the engine's legal
+    /// mask is authoritative. For opponents we don't know the hand: the
+    /// card is checked against public knowledge (not played, not mine),
+    /// then put in their otherwise empty hand so `apply_play` runs its trick
+    /// bookkeeping unchanged.
+    fn play(&mut self, seat: u8, card: u8) -> GuiResult<()> {
+        if self.state.phase() != EnginePhase::Playing {
+            return Err(GuiError::WrongPhase(format!("phase is {:?}, not Playing", self.state.phase())));
+        }
+        if seat != self.state.current_player {
+            return Err(GuiError::IllegalAction(format!(
+                "seat {seat} played out of turn (current={})",
+                self.state.current_player
+            )));
+        }
+        if card >= NUM_CARDS {
+            return Err(GuiError::IllegalAction(format!("card index {card} out of range (0..{NUM_CARDS})")));
+        }
+        let bit = 1u64 << card;
+        if self.state.played_this_round & bit != 0 {
+            return Err(GuiError::IllegalAction(format!("card {card} already played this round")));
+        }
+        if seat == self.human_seat {
+            if self.human_hand & bit == 0 {
+                return Err(GuiError::IllegalAction(format!("card {card} not in your hand")));
+            }
+            if (legal_plays(&self.state) >> card) & 1 == 0 {
+                return Err(GuiError::IllegalAction(format!("card {card} fails follow-suit")));
+            }
+        } else {
+            if self.human_hand & bit != 0 {
+                return Err(GuiError::IllegalAction(format!("card {card} is in your hand")));
+            }
+            self.state.hands[seat as usize] = bit;
+        }
+        apply_play(&mut self.state, card);
+        if seat == self.human_seat {
+            self.human_hand &= !bit;
+        }
+        Ok(())
+    }
+
+    /// Score the finished round and deal the next (or finish the game).
+    /// The engine deals every seat's cards; they are wiped, since the table
+    /// is the source of truth: the human enters their hand again, and the
+    /// other seats stay unknown. The dealt cards don't matter, so the deal
+    /// uses a fixed seed (replays stay deterministic).
+    fn advance_round(&mut self) -> GuiResult<()> {
+        if self.state.phase() != EnginePhase::Scoring {
+            return Err(GuiError::WrongPhase(format!(
+                "advance_round requires Scoring, got {:?}",
+                self.state.phase()
+            )));
+        }
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(0);
+        engine_advance_round(&mut self.state, &mut rng);
+        self.apply_trump_override(self.state.round_idx);
+        self.state.hands = [0; MAX_PLAYERS];
+        self.human_hand = 0;
+        self.bid_placed = [false; MAX_PLAYERS];
+        Ok(())
     }
 }
 
@@ -324,4 +469,108 @@ pub(crate) fn indices_to_hand(cards: &[u8]) -> GuiResult<u64> {
         mask |= bit;
     }
     Ok(mask)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::TrumpMode;
+    use blob_engine::rule_bot_2::rule_bot_2_action;
+
+    fn config() -> GameConfig {
+        GameConfig {
+            num_players: 5,
+            start_cards: 7,
+            human_seat: 1,
+            dealer: 4,
+            player_names: (0..5).map(|i| format!("P{i}")).collect(),
+            trump_mode: TrumpMode::AutoRotate,
+        }
+    }
+
+    /// Play one full round through the session as the GUI would: the
+    /// human's hand entered, opponents' cards revealed as they are played.
+    fn play_round(s: &mut GameSession, truth: &mut BlobState) {
+        let human = s.human_seat;
+        s.apply_event(GameEvent::SetHumanHand { cards: hand_to_indices(truth.hands[human as usize]) }).unwrap();
+        while matches!(truth.phase(), EnginePhase::Bidding | EnginePhase::Playing) {
+            let seat = truth.current_player;
+            let a = rule_bot_2_action(truth);
+            let ev = if truth.phase() == EnginePhase::Bidding {
+                apply_bid(truth, a);
+                GameEvent::Bid { seat, bid: a }
+            } else {
+                apply_play(truth, a);
+                GameEvent::Play { seat, card: a }
+            };
+            s.apply_event(ev).unwrap();
+        }
+    }
+
+    fn dealt(s: &GameSession, seed: u64) -> BlobState {
+        let mut t = s.state;
+        blob_engine::dealing::deal(&mut t, &mut Xoshiro256PlusPlus::seed_from_u64(seed));
+        t
+    }
+
+    #[test]
+    fn a_round_scores_like_the_engine_and_advances() {
+        let mut s = GameSession::from_config(config()).unwrap();
+        let mut truth = dealt(&s, 9);
+        play_round(&mut s, &mut truth);
+        assert_eq!(s.state.phase(), EnginePhase::Scoring);
+        assert_eq!(s.state.tricks_won, truth.tricks_won);
+        assert_eq!(s.state.bids, truth.bids);
+        s.apply_event(GameEvent::AdvanceRound).unwrap();
+        assert_eq!(s.state.phase(), EnginePhase::Bidding);
+        assert_eq!(s.state.round_idx, 1);
+        assert_eq!(s.state.hands, [0; MAX_PLAYERS]);
+        assert_eq!(s.human_hand, 0);
+    }
+
+    #[test]
+    fn undo_replays_to_the_previous_state() {
+        let mut s = GameSession::from_config(config()).unwrap();
+        s.trump_overrides[1] = Some(4);
+        let mut truth = dealt(&s, 11);
+        play_round(&mut s, &mut truth);
+        s.apply_event(GameEvent::AdvanceRound).unwrap();
+        let after_advance = (s.state, s.human_hand, s.bid_placed);
+        assert_eq!(s.state.trump_suit, 4, "override applied on advance");
+
+        // Undo every step back to the start, checking each against a
+        // session that never took it.
+        let log = s.event_log.clone();
+        for keep in (0..log.len()).rev() {
+            s.undo().unwrap();
+            let mut fresh = GameSession::from_config(config()).unwrap();
+            fresh.trump_overrides = s.trump_overrides.clone();
+            for e in &log[..keep] {
+                fresh.apply_event(e.clone()).unwrap();
+            }
+            assert_eq!(s.state, fresh.state, "after undoing to {keep} events");
+            assert_eq!(s.human_hand, fresh.human_hand);
+            assert_eq!(s.bid_placed, fresh.bid_placed);
+            assert_eq!(s.event_log.len(), keep);
+        }
+        assert!(s.undo().is_err(), "nothing left to undo");
+        assert_eq!(s.trump_overrides[1], Some(4), "overrides survive undo");
+
+        // And forward again lands on the same state.
+        for e in log {
+            s.apply_event(e).unwrap();
+        }
+        assert_eq!((s.state, s.human_hand, s.bid_placed), after_advance);
+    }
+
+    #[test]
+    fn rejected_events_change_nothing() {
+        let mut s = GameSession::from_config(config()).unwrap();
+        let before = s.state;
+        assert!(s.apply_event(GameEvent::Bid { seat: 3, bid: 0 }).is_err(), "out of turn");
+        assert!(s.apply_event(GameEvent::Bid { seat: 0, bid: 20 }).is_err(), "bid out of range");
+        assert!(s.apply_event(GameEvent::SetHumanHand { cards: vec![1, 2] }).is_err(), "wrong count");
+        assert_eq!(s.state, before);
+        assert!(s.event_log.is_empty());
+    }
 }

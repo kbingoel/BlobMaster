@@ -2,15 +2,9 @@ import type { CardEval, EvalDisplay } from '$lib/api';
 
 /**
  * Cycle order for the `E` keyboard shortcut. `Off` is the last stop —
- * pressing `E` from `Off` returns to `WinRate`.
+ * pressing `E` from `Off` returns to expected points.
  */
-export const EVAL_CYCLE: EvalDisplay[] = [
-	'win-rate',
-	'policy',
-	'mcts-visits',
-	'value',
-	'off'
-];
+export const EVAL_CYCLE: EvalDisplay[] = ['expected-points', 'policy', 'mcts-visits', 'margin', 'off'];
 
 export function cycleEvalDisplay(current: EvalDisplay): EvalDisplay {
 	const i = EVAL_CYCLE.indexOf(current);
@@ -19,73 +13,77 @@ export function cycleEvalDisplay(current: EvalDisplay): EvalDisplay {
 
 export function evalDisplayLabel(d: EvalDisplay): string {
 	switch (d) {
-		case 'win-rate':
-			return 'win-rate';
+		case 'expected-points':
+			return 'exp. points';
 		case 'policy':
 			return 'policy';
 		case 'mcts-visits':
 			return 'visits';
-		case 'value':
-			return 'value';
+		case 'margin':
+			return 'margin';
 		case 'off':
 			return 'off';
 	}
 }
 
+/** Points with one decimal; `—` when the model has no value net. */
+export function fmtPoints(v: number | null, signed = false): string {
+	if (v === null) return '—';
+	return (signed && v >= 0 ? '+' : '') + v.toFixed(1);
+}
+
 /**
  * Renders the primary metric for an eval entry under the chosen display
- * mode. Returns `'—'` when the metric is unavailable (e.g. visits == 0
- * in pure-policy mode).
+ * mode. Returns `'—'` when the metric is unavailable (visits with search
+ * off, values without a value net).
  */
 export function primaryMetric(entry: CardEval, mode: EvalDisplay): string {
 	switch (mode) {
-		case 'win-rate':
-			return `${Math.round(entry.win_rate * 100)}%`;
+		case 'expected-points':
+			return fmtPoints(entry.expected_points);
 		case 'policy':
 			return `${Math.round(entry.policy * 100)}%`;
 		case 'mcts-visits':
 			return entry.mcts_visits > 0 ? `${entry.mcts_visits}` : '—';
-		case 'value': {
-			const v = entry.mcts_value;
-			return (v >= 0 ? '+' : '') + v.toFixed(2);
-		}
+		case 'margin':
+			return fmtPoints(entry.margin, true);
 		case 'off':
 			return '';
 	}
 }
 
 /**
- * Secondary metric — by default policy when the primary is win-rate,
- * win-rate otherwise. Prefixed with a glyph to disambiguate from the
- * primary line.
+ * Secondary metric — policy under the value modes, expected points under
+ * policy. Prefixed with a glyph to disambiguate from the primary line.
  */
 export function secondaryMetric(entry: CardEval, mode: EvalDisplay): string {
 	switch (mode) {
-		case 'win-rate':
+		case 'expected-points':
 			return `π ${Math.round(entry.policy * 100)}%`;
 		case 'policy':
-			return `${Math.round(entry.win_rate * 100)}% W`;
+			return entry.expected_points === null ? '' : `${fmtPoints(entry.expected_points)} pts`;
 		case 'mcts-visits':
 			return `π ${Math.round(entry.policy * 100)}%`;
-		case 'value':
-			return entry.mcts_visits > 0 ? `${entry.mcts_visits}n` : '—';
+		case 'margin':
+			return entry.mcts_visits > 0 ? `${entry.mcts_visits}n` : `π ${Math.round(entry.policy * 100)}%`;
 		case 'off':
 			return '';
 	}
 }
 
 /**
- * Background tint for a hand card based on its win-rate percentile within
- * the legal subset. Uses a green→red gradient: highest win-rate goes
- * brightest green, lowest brightest red, intermediate values blend.
+ * Background tint for a hand card by its expected points within the legal
+ * subset (P's probability when the model has no value net). Green→red:
+ * best brightest green, worst brightest red, intermediate values blend.
  */
-export function winRateTint(entry: CardEval, all: CardEval[]): string {
+export function evalTint(entry: CardEval, all: CardEval[]): string {
 	if (all.length <= 1) return 'transparent';
-	const rates = all.map((e) => e.win_rate);
+	const score = (e: CardEval) => e.expected_points ?? e.policy;
+	const rates = all.map(score);
 	const min = Math.min(...rates);
 	const max = Math.max(...rates);
 	if (max - min < 1e-4) return 'transparent';
-	const t = (entry.win_rate - min) / (max - min); // 0 = worst, 1 = best
+	const t = (score(entry) - min) / (max - min); // 0 = worst, 1 = best
 	// Red (#fecaca) → neutral (#fffbeb) → green (#bbf7d0).
 	if (t < 0.5) {
 		const u = t * 2;

@@ -40,10 +40,10 @@
 		players: defaultPlayers(),
 		engine_settings: {
 			temperature: 1.0,
-			mcts_simulations: 400,
+			mcts_simulations: 0,
 			determinization_samples: 8,
 			deterministic_seed: null,
-			eval_display: 'win-rate',
+			eval_display: 'expected-points',
 			show_grid_eval: false
 		},
 		last_model_path: null
@@ -59,7 +59,7 @@
 	let useDeterministicSeed = $state(false);
 	let seedInput = $state('0');
 	let mctsCustom = $state(false);
-	let mctsCustomValue = $state(400);
+	let mctsCustomValue = $state(100);
 
 	let starting = $state(false);
 	let startError = $state<string | null>(null);
@@ -79,12 +79,14 @@
 		{ value: 'diamonds', label: '♦ Diamonds' },
 		{ value: 'no-trump', label: 'No trump' }
 	];
-	const MCTS_PRESETS: number[] = [0, 100, 400, 1600, 6400];
+	// Search sims per sampled deal; 0 = P alone (the default: search adds
+	// nothing at the play model's strength, models/README.md).
+	const MCTS_PRESETS: number[] = [0, 25, 100, 400];
 	const EVAL_DISPLAY_OPTIONS: { value: EvalDisplay; label: string }[] = [
-		{ value: 'win-rate', label: 'Win-rate' },
+		{ value: 'expected-points', label: 'Expected points' },
 		{ value: 'policy', label: 'Policy' },
-		{ value: 'mcts-visits', label: 'MCTS visits' },
-		{ value: 'value', label: 'Value' },
+		{ value: 'mcts-visits', label: 'Search visits' },
+		{ value: 'margin', label: 'Margin vs table' },
 		{ value: 'off', label: 'Off' }
 	];
 
@@ -223,11 +225,8 @@
 	// --- model picker -----------------------------------------------------
 
 	async function pickModelFromDialog() {
-		const selected = await openDialog({
-			multiple: false,
-			directory: false,
-			filters: [{ name: 'ONNX model', extensions: ['onnx'] }]
-		});
+		// A gen-2 model is a directory (policy.onnx, value.onnx, meta.json).
+		const selected = await openDialog({ multiple: false, directory: true });
 		if (typeof selected !== 'string') return;
 		await pickModel(selected);
 	}
@@ -249,7 +248,8 @@
 		}
 	}
 
-	function clearModel() {
+	async function clearModel() {
+		await commands.unloadModel();
 		loadedModel = null;
 		form.last_model_path = null;
 	}
@@ -282,7 +282,7 @@
 			return;
 		}
 		// Re-load the model the user had picked previously, if any. If the
-		// file's gone we silently skip — the heuristic evaluator still works.
+		// directory is gone we silently skip — suggestions fall back to rule bot 2.
 		if (form.last_model_path) {
 			await commands.loadModel(form.last_model_path).catch(() => {});
 		}
@@ -550,7 +550,7 @@
 	<section class="mb-8">
 		<div class="mb-3 flex items-baseline justify-between">
 			<h2 class="text-sm font-medium tracking-wide text-slate-700 uppercase">Model</h2>
-			<span class="text-xs text-slate-400">Optional — without one, AI suggestions stay off.</span>
+			<span class="text-xs text-slate-400">Optional — without one, suggestions come from rule bot 2.</span>
 		</div>
 
 		<div class="mb-3 flex flex-wrap items-center gap-3">
@@ -560,7 +560,7 @@
 				disabled={modelLoading}
 				class="rounded bg-slate-900 px-4 py-2 text-sm text-white hover:bg-slate-700 disabled:opacity-50"
 			>
-				{modelLoading ? 'Loading…' : 'Pick .onnx file…'}
+				{modelLoading ? 'Loading…' : 'Pick model folder…'}
 			</button>
 			{#if loadedModel}
 				<span class="text-sm text-emerald-700">✓ {loadedModel.file_name}</span>
@@ -587,11 +587,14 @@
 					{#if loadedModel.modified_unix_secs !== null}
 						<span>Modified {fmtModified(loadedModel.modified_unix_secs)}</span>
 					{/if}
-					{#if loadedModel.d_model !== null}
-						<span>d_model={loadedModel.d_model}</span>
+					{#if loadedModel.layout_id !== null}
+						<span>{loadedModel.layout_id}</span>
 					{/if}
-					{#if loadedModel.n_layers !== null}
-						<span>n_layers={loadedModel.n_layers}</span>
+					{#if loadedModel.learner_step !== null}
+						<span>step {loadedModel.learner_step}</span>
+					{/if}
+					{#if !loadedModel.has_value}
+						<span class="text-amber-700">no value.onnx: policy only, search off</span>
 					{/if}
 				</div>
 			</div>
@@ -621,7 +624,7 @@
 		{#if discovered.length > 0}
 			<div>
 				<h3 class="mb-2 text-xs font-medium tracking-wide text-slate-500 uppercase">
-					In <code>checkpoints/</code>
+					In <code>models/</code> and <code>checkpoints/</code>
 				</h3>
 				<ul class="divide-y divide-slate-200 rounded border border-slate-200 bg-white">
 					{#each discovered as m (m.path)}
@@ -671,7 +674,7 @@
 				</label>
 
 				<div>
-					<span class="mb-1 block text-xs text-slate-500">MCTS simulations</span>
+					<span class="mb-1 block text-xs text-slate-500">Search (simulations per sampled deal)</span>
 					<div class="flex flex-wrap items-center gap-2">
 						{#each MCTS_PRESETS as v (v)}
 							<button
@@ -684,7 +687,7 @@
 								class:border-slate-300={mctsCustom || form.engine_settings.mcts_simulations !== v}
 								class:hover:bg-slate-100={mctsCustom || form.engine_settings.mcts_simulations !== v}
 							>
-								{v === 0 ? 'Pure policy' : v}
+								{v === 0 ? 'Network only' : `search ×${v}`}
 							</button>
 						{/each}
 						<label class="ml-2 flex items-center gap-2 text-sm text-slate-600">
@@ -705,7 +708,7 @@
 
 				<label class="block">
 					<span class="mb-1 flex items-center justify-between text-xs text-slate-500">
-						<span>Determinization samples</span>
+						<span>Sampled deals (search and value estimates)</span>
 						<span class="tabular-nums text-slate-700">{form.engine_settings.determinization_samples}</span>
 					</span>
 					<input
