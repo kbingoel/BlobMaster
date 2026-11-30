@@ -40,8 +40,9 @@ On the laptop:
    - undo is real: it replays the event log (it used to only pop the log);
    - tests: `cargo test -p blob-gui` (8 tests; a whole round with the real model through the GUI's hidden-hands view, in debug), `bun run check` clean.
 6. **Workspace:** `blob-gui/src-tauri` is a member; `default-members` = engine + bin; `.gitattributes`; the laptop's Rust updated 1.90 → 1.100 (Tauri needs ≥ 1.92; am5 was already on 1.100). Cargo.lock: Tauri held at 2.11 with its build-time crates at 2.6.3 (their 2.8 releases break `tauri` 2.11); the Linux GTK crates in the lock pin `toml` to 0.8.2 for every crate (it was 0.8.23; the old `gui` branch had the same).
+7. **`ort` without `copy-dylibs`:** under the new Rust's build-dir layout, ort-sys rc.12 copied `DirectML.dll` to the wrong directory and the Windows debug build panicked. The prebuilt ONNX Runtime links statically on both machines, so the feature did nothing (a release `blobmaster.exe` benches alone in an empty folder).
 
-On am5 (after the push): `git pull`; `cargo test --release -p blob-train` (config schema and sample, `toml` 0.8.2) and `cargo build --release -p blob-bin -p blob-train` with the library path set.
+Verified on both machines after the push (`66f0021`): laptop `cargo test -p blob-engine -p blob-bin -p blob-gui` (335 + 50 + 8, model tests on), `bun run check`, the GUI launches (`bun run tauri dev`); am5 `git pull`, `cargo build --release -p blob-bin -p blob-train`, `cargo test --release -p blob-train` (7, config schema with `toml` 0.8.2), `cargo test -p blob-engine -p blob-bin`, a 64-deal bench (+11.8 ± 2.1).
 
 ## 4. Is the model strong enough? Measured so far
 
