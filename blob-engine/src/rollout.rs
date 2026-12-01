@@ -102,7 +102,8 @@ impl RolloutConfig {
             return Err("rollout: samples_per_round and bid_deals must be > 0, temperatures >= 0".into());
         }
         let shares = [self.rule_bot_2_share, self.rule_bot_share, self.frozen_share];
-        if !shares.iter().all(|x| (0.0..1.0).contains(x)) || !(shares.iter().sum::<f32>() < 1.0) {
+        let sum: f32 = shares.iter().sum();
+        if !shares.iter().all(|x| (0.0..1.0).contains(x)) || sum.is_nan() || sum >= 1.0 {
             return Err("rollout: rule_bot_2_share, rule_bot_share and frozen_share must be in [0, 1), their sum < 1".into());
         }
         Ok(())

@@ -9,7 +9,6 @@ serde = { workspace = true }
 rand = { workspace = true }
 rand_xoshiro = { workspace = true }
 smallvec = { workspace = true }
-tracing = { workspace = true }
 # No `copy-dylibs`: the prebuilt ONNX Runtime links statically on Linux and
 # Windows, and ort-sys rc.12 copies to `OUT_DIR`'s 3rd ancestor, which under
 # cargo ≥ 1.9x's build-dir layout (`build/ort-sys/<hash>/out`) is `build/`,

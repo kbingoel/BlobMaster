@@ -503,7 +503,7 @@ mod tests {
             // (player, card): card = suit * 13 + rank
             cards: [
                 (0, 2 * NUM_RANKS + 5), // P0 leads hearts (suit 2)
-                (1, 0 * NUM_RANKS + 3), // P1 plays clubs → void in hearts
+                (1, 3), // P1 plays clubs (suit 0, rank 3) → void in hearts
                 (2, 2 * NUM_RANKS + 7), // P2 follows hearts
                 (0, 0),
                 (0, 0),

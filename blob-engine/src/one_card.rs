@@ -20,7 +20,7 @@
 //! one per distinct (later bidder, bids before it, card) that the samples
 //! reach, all batched.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 
 use rand::Rng;
 use smallvec::SmallVec;
@@ -200,8 +200,8 @@ where
                 let mut missing: Vec<(u8, usize, u8, u8)> = Vec::new();
                 for &(s, bits, _) in &lines {
                     let key = (b, t, bits, draws[s].held[k as usize]);
-                    if !p_one.contains_key(&key) {
-                        p_one.insert(key, f32::NAN);
+                    if let Entry::Vacant(e) = p_one.entry(key) {
+                        e.insert(f32::NAN);
                         missing.push(key);
                     }
                 }

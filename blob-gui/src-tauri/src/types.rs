@@ -43,21 +43,16 @@ impl From<EnginePhase> for GamePhase {
 /// but require an engine extension to take effect — for Session 9.2 they are
 /// accepted by `new_game` and recorded on the session, but the engine
 /// continues to use auto-rotate. Wiring the override is a follow-up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "kebab-case")]
 pub enum TrumpMode {
+    #[default]
     AutoRotate,
     Spades,
     Hearts,
     Clubs,
     Diamonds,
     NoTrump,
-}
-
-impl Default for TrumpMode {
-    fn default() -> Self {
-        TrumpMode::AutoRotate
-    }
 }
 
 /// Pre-game configuration (the form on `/setup`).

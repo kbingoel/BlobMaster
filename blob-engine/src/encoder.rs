@@ -1245,10 +1245,12 @@ mod tests {
 
     /// Helper: make a TrickRecord from play sequence.
     fn make_trick(cards: &[(u8, u8)], winner: u8, suit_led: u8) -> TrickRecord {
-        let mut rec = TrickRecord::default();
-        rec.num_played = cards.len() as u8;
-        rec.winner = winner;
-        rec.suit_led = suit_led;
+        let mut rec = TrickRecord {
+            num_played: cards.len() as u8,
+            winner,
+            suit_led,
+            ..Default::default()
+        };
         for (i, &(player, card_idx)) in cards.iter().enumerate() {
             rec.cards[i] = (player, card_idx);
         }

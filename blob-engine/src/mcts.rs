@@ -2463,7 +2463,7 @@ mod tests {
 
         let epsilon = 0.25f32;
         let alpha = 0.3f32;
-        let mut rng = Xoshiro256PlusPlus::seed_from_u64(2026_05_12);
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(20260512);
         apply_root_dirichlet_noise(&mut arena, 0, alpha, epsilon, &mut rng);
 
         let mixed: Vec<f32> = arena
@@ -2526,7 +2526,7 @@ mod tests {
     fn mcts_search_policy_target_has_higher_entropy_than_sampling_at_low_tau() {
         let s = playing_state(41);
         let cfg = MctsConfig { temperature: 0.1, ..cfg_with((1, 1), (2, 60)) };
-        let mut rng = Xoshiro256PlusPlus::seed_from_u64(2026_05_12);
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(20260512);
         let r = mcts_search(&s, &D, &D, &cfg, &mut rng, 0);
 
         let nonzero_target = r.policy_target.iter().filter(|&&p| p > 0.0).count();
@@ -2658,7 +2658,7 @@ mod tests {
             root_dirichlet_epsilon: 0.25,
             ..cfg_with((1, 1), (3, 25))
         };
-        let mut rng = Xoshiro256PlusPlus::seed_from_u64(2026_05_12_01);
+        let mut rng = Xoshiro256PlusPlus::seed_from_u64(2026051201);
         let result = mcts_search(&s, &D, &D, &cfg, &mut rng, 0);
         let sum: f32 = result.policy_target.iter().sum();
         assert!((sum - 1.0).abs() < 1e-4, "policy_target sum {sum} ≠ 1");

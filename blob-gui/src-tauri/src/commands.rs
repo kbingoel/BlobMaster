@@ -2,6 +2,7 @@
 //! here; the game logic is in `session.rs` and the model and suggestions
 //! in `ai.rs`.
 
+use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -158,7 +159,7 @@ pub fn list_models() -> GuiResult<Vec<ModelInfo>> {
     let mut runs = Vec::new();
     ai::find_models(&root.join("checkpoints"), 4, &mut runs);
     for list in [&mut committed, &mut runs] {
-        list.sort_by(|a, b| b.modified_unix_secs.cmp(&a.modified_unix_secs));
+        list.sort_by_key(|m| Reverse(m.modified_unix_secs));
     }
     committed.extend(runs);
     Ok(committed)
@@ -550,7 +551,7 @@ pub fn list_sessions() -> GuiResult<Vec<SavedSessionInfo>> {
             player_names: p.player_names,
         });
     }
-    out.sort_by(|a, b| b.saved_unix_secs.cmp(&a.saved_unix_secs));
+    out.sort_by_key(|s| Reverse(s.saved_unix_secs));
     Ok(out)
 }
 
